@@ -1,5 +1,5 @@
 import * as Y from "yjs";
-import { generateKeyBetween } from "fractional-indexing";
+import { generateKeyBetween, generateNKeysBetween } from "fractional-indexing";
 import {
   type Column,
   type Task,
@@ -44,17 +44,56 @@ export function getTask(doc: Y.Doc, id: string): Task | null {
   return y ? readTask(y) : null;
 }
 
-/** Order key that places an item at `index` within `siblings` (already sorted). */
-function orderAt(siblings: { order: string }[], index: number): string {
+/**
+ * Order key that places an item at `index` within `siblings` (sorted, each
+ * backed by its Y.Map).
+ *
+ * Concurrent inserts into the same gap generate identical keys, and no key
+ * fits strictly between two equal keys. When the target slot sits inside such
+ * a tie, the tied run is re-keyed first (in the caller's transaction) so the
+ * new key lands exactly at `index`.
+ */
+function orderAt(siblings: { order: string; y: Y.Map<unknown> }[], index: number): string {
   const i = Math.max(0, Math.min(index, siblings.length));
   const before = siblings[i - 1]?.order ?? null;
   const after = siblings[i]?.order ?? null;
-  // Concurrent inserts can produce equal keys; ties are broken by id when
-  // sorting, so a duplicate key is harmless. Guard against before >= after.
-  if (before !== null && after !== null && before >= after) {
-    return generateKeyBetween(before, null);
+  if (before === null || after === null || before < after) {
+    return generateKeyBetween(before, after);
   }
-  return generateKeyBetween(before, after);
+
+  // Find the run of siblings sharing the tied key around the slot.
+  const tied = before;
+  let lo = i - 1;
+  while (lo > 0 && siblings[lo - 1]!.order === tied) lo--;
+  let hi = i;
+  while (hi < siblings.length && siblings[hi]!.order === tied) hi++;
+
+  const keys = generateNKeysBetween(
+    siblings[lo - 1]?.order ?? null,
+    siblings[hi]?.order ?? null,
+    hi - lo,
+  );
+  for (let k = lo; k < hi; k++) {
+    const s = siblings[k]!;
+    s.order = keys[k - lo]!;
+    s.y.set("order", s.order);
+  }
+  return generateKeyBetween(siblings[i - 1]!.order, siblings[i]!.order);
+}
+
+/** Sorted siblings with their Y.Maps, for ordering math. */
+function orderedEntries(ys: Iterable<Y.Map<unknown>>) {
+  return [...ys]
+    .map((y) => ({ id: y.get("id") as string, order: y.get("order") as string, y }))
+    .sort(sortByOrder);
+}
+
+function taskSiblings(doc: Y.Doc, columnId: string, excludeId?: string) {
+  return orderedEntries(
+    [...tasksOf(doc).values()].filter(
+      (y) => y.get("columnId") === columnId && !y.get("archived") && y.get("id") !== excludeId,
+    ),
+  );
 }
 
 export function addColumn(
@@ -64,7 +103,7 @@ export function addColumn(
 ): string {
   const id = newId();
   doc.transact(() => {
-    const cols = listColumns(doc);
+    const cols = orderedEntries(columnsOf(doc).values());
     const y = new Y.Map<unknown>();
     y.set("id", id);
     y.set("title", title);
@@ -90,7 +129,7 @@ export function addTask(
 ): string {
   const id = newId();
   doc.transact(() => {
-    const siblings = listTasks(doc, { columnId: input.columnId });
+    const siblings = taskSiblings(doc, input.columnId);
     const y = new Y.Map<unknown>();
     y.set("id", id);
     y.set("title", input.title);
@@ -114,7 +153,7 @@ export function moveTask(
   doc.transact(() => {
     const y = tasksOf(doc).get(id);
     if (!y) return;
-    const siblings = listTasks(doc, { columnId }).filter((t) => t.id !== id);
+    const siblings = taskSiblings(doc, columnId, id);
     y.set("columnId", columnId);
     y.set("order", orderAt(siblings, index));
   }, origin);

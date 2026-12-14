@@ -87,3 +87,43 @@ describe("board ops", () => {
     expect(origins).toContain("agent:p1");
   });
 });
+
+describe("ordering ties", () => {
+  /** Two peers append to the same column from the same base: identical keys. */
+  function tiedColumn() {
+    const { a, b } = pair();
+    const col = listColumns(a)[1]!.id;
+    const first = addTask(a, { columnId: col, title: "first" });
+    sync(a, b);
+    addTask(a, { columnId: col, title: "from A" });
+    addTask(b, { columnId: col, title: "from B" });
+    sync(a, b);
+    const tasks = listTasks(a, { columnId: col });
+    expect(tasks[1]!.order).toBe(tasks[2]!.order); // the tie we want to test
+    return { a, b, col, first };
+  }
+
+  it("moving a task between two tied neighbours lands at the requested index", () => {
+    const { a, col } = tiedColumn();
+    const todo = listColumns(a)[0]!.id;
+    const mover = addTask(a, { columnId: todo, title: "mover" });
+    moveTask(a, mover, col, 2);
+    const titles = listTasks(a, { columnId: col }).map((t) => t.title);
+    expect(titles[2]).toBe("mover");
+    expect(titles).toHaveLength(4);
+  });
+
+  it("re-keys only the tied run and keeps the rest of the order", () => {
+    const { a, b, col } = tiedColumn();
+    const before = listTasks(a, { columnId: col }).map((t) => t.title);
+    const todo = listColumns(a)[0]!.id;
+    const mover = addTask(a, { columnId: todo, title: "mover" });
+    moveTask(a, mover, col, 2);
+    const after = listTasks(a, { columnId: col }).map((t) => t.title);
+    expect(after.filter((t) => t !== "mover")).toEqual(before);
+    const orders = listTasks(a, { columnId: col }).map((t) => t.order);
+    expect(new Set(orders).size).toBe(orders.length);
+    sync(a, b);
+    expect(snapshot(a)).toEqual(snapshot(b));
+  });
+});
