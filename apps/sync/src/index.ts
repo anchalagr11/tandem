@@ -1,6 +1,7 @@
 import { Server, type Extension } from "@hocuspocus/server";
 import { Database } from "@hocuspocus/extension-database";
 import { seedBoard } from "@tandem/board";
+import { handleInternal } from "./internal.ts";
 import { createPool, fetchBoard, migrate, storeBoard } from "./db.ts";
 
 const port = Number(process.env.SYNC_PORT ?? 1234);
@@ -31,6 +32,10 @@ const server = new Server({
   extensions,
   // Seed new boards on the server, never in the browser. If two offline
   // browsers each seeded a fresh board they would end up with six columns.
+  async onRequest({ request, response, instance }) {
+    // Throwing null stops Hocuspocus from writing its default reply.
+    if (await handleInternal(request, response, instance)) throw null;
+  },
   async afterLoadDocument({ document }) {
     seedBoard(document, "system:seed", { starterTasks });
   },

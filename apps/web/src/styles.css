@@ -77,3 +77,55 @@ input, textarea { font: inherit; color: inherit; }
 .column-empty { color: var(--muted); font-size: 13px; margin: 4px 4px 8px; }
 .empty code, .empty strong { color: var(--ink); }
 .empty p { margin: 0 0 6px; }
+
+/* Layout with the agent panel */
+.app { min-height: 100vh; display: flex; flex-direction: column; }
+.workspace { flex: 1; display: flex; align-items: stretch; min-height: 0; }
+.workspace > .columns, .workspace > .empty { flex: 1; min-width: 0; }
+
+/* Agent panel */
+.agent {
+  width: 360px; flex: none; border-left: 1px solid var(--line); background: var(--panel);
+  padding: 16px; overflow-y: auto; max-height: calc(100vh - 57px);
+}
+.agent h2 { font-size: 15px; margin: 0 0 10px; }
+.agent-ask { display: grid; gap: 8px; }
+.agent-ask textarea {
+  min-height: 64px; resize: vertical; padding: 8px; border: 1px solid var(--line); border-radius: 8px; font-size: 13px;
+}
+.agent-ask button, .approve, .reject {
+  border-radius: 6px; padding: 7px 12px; border: 1px solid var(--ink); font-size: 13px;
+}
+.agent-ask button, .approve { background: var(--ink); color: var(--panel); }
+.agent-ask button:disabled { opacity: 0.5; cursor: default; }
+.reject { background: transparent; }
+.agent-error { color: var(--off); font-size: 13px; margin: 8px 0 0; }
+
+.proposals { list-style: none; padding: 0; margin: 16px 0 0; display: grid; gap: 12px; }
+.proposal { border: 1px solid var(--line); border-radius: 10px; padding: 12px; font-size: 13px; }
+.proposal-pending { border-color: var(--warn); box-shadow: 0 0 0 1px var(--warn) inset; }
+.proposal-head { display: flex; justify-content: space-between; gap: 8px; }
+.proposal-status { font-weight: 600; }
+.proposal-applied .proposal-status { color: var(--live); }
+.proposal-failed .proposal-status, .proposal-rejected .proposal-status { color: var(--off); }
+.proposal-drafting .proposal-status { color: var(--warn); }
+.proposal-who { color: var(--muted); font-size: 12px; margin: 4px 0 0; }
+.proposal-request { color: var(--muted); margin: 6px 0; font-style: italic; }
+.proposal-summary { margin: 6px 0; }
+.proposal-actions { display: flex; gap: 8px; margin-top: 10px; }
+
+.changes { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 6px; }
+.change { background: var(--bg); border-radius: 6px; padding: 6px 8px; }
+.change-kind {
+  text-transform: uppercase; font-size: 10px; letter-spacing: 0.04em; padding: 1px 6px; border-radius: 4px;
+  background: var(--line);
+}
+.change-created .change-kind { background: #dff1e8; color: var(--live); }
+.change-archived .change-kind { background: #f8e0da; color: var(--off); }
+.change-moved .change-kind, .change-edited .change-kind { background: #e3e7f3; color: var(--accent); }
+.change-archived strong { text-decoration: line-through; color: var(--muted); }
+.change-detail { color: var(--muted); font-size: 12px; margin-top: 2px; }
+.change-diff { font-size: 12px; margin-top: 4px; border-collapse: collapse; }
+.change-diff th { text-align: left; font-weight: 500; color: var(--muted); padding-right: 8px; }
+.change-diff .was { color: var(--muted); text-decoration: line-through; }
+.change-diff td { padding: 1px 4px 1px 0; vertical-align: top; }
