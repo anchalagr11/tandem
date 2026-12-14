@@ -203,11 +203,34 @@ export function archiveTask(doc: Y.Doc, id: string, origin?: unknown) {
   editTask(doc, id, { archived: true }, origin);
 }
 
-/** Seed an empty board with default columns. Idempotent per document. */
-export function seedBoard(doc: Y.Doc, origin?: unknown) {
+export const STARTER_TASKS: { column: number; title: string; description: string; assignee?: string }[] = [
+  { column: 0, title: "Write the onboarding guide", description: "Cover setup, first board, and inviting people." },
+  { column: 0, title: "Plan the Q1 launch", description: "A big task: needs splitting into smaller ones." },
+  { column: 1, title: "Redesign the settings page", description: "Another big task worth splitting.", assignee: "Sam" },
+  { column: 1, title: "Fix login timeout bug", description: "", assignee: "Priya" },
+  { column: 2, title: "Set up the project board", description: "" },
+];
+
+/**
+ * Seed an empty board with default columns, and optionally a few starter
+ * tasks so a fresh demo board isn't blank. Idempotent per document.
+ */
+export function seedBoard(
+  doc: Y.Doc,
+  origin?: unknown,
+  opts: { starterTasks?: boolean } = {},
+) {
   if (columnsOf(doc).size > 0) return;
   doc.transact(() => {
-    for (const title of ["To do", "In progress", "Done"]) addColumn(doc, title, origin);
+    const ids = ["To do", "In progress", "Done"].map((title) => addColumn(doc, title, origin));
+    if (!opts.starterTasks) return;
+    for (const t of STARTER_TASKS) {
+      addTask(
+        doc,
+        { columnId: ids[t.column]!, title: t.title, description: t.description, assignee: t.assignee ?? null },
+        origin,
+      );
+    }
   }, origin);
 }
 

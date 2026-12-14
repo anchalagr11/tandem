@@ -5,6 +5,9 @@ import { createPool, fetchBoard, migrate, storeBoard } from "./db.ts";
 
 const port = Number(process.env.SYNC_PORT ?? 1234);
 const databaseUrl = process.env.DATABASE_URL;
+// New boards get a few example tasks so they aren't blank. Set
+// STARTER_TASKS=off for empty boards (the e2e tests do).
+const starterTasks = process.env.STARTER_TASKS !== "off";
 
 const extensions: Extension[] = [];
 
@@ -29,7 +32,7 @@ const server = new Server({
   // Seed new boards on the server, never in the browser. If two offline
   // browsers each seeded a fresh board they would end up with six columns.
   async afterLoadDocument({ document }) {
-    seedBoard(document, "system:seed");
+    seedBoard(document, "system:seed", { starterTasks });
   },
 });
 

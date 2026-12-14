@@ -32,7 +32,7 @@ DATABASE_URL=postgres://tandem:tandem@localhost:5432/tandem npm run start -w @ta
 npm run dev -w @tandem/web    # http://localhost:5173/?board=demo
 ```
 
-Without `DATABASE_URL` the sync server keeps boards in memory, which is fine for quick hacking.
+Without `DATABASE_URL` the sync server keeps boards in memory, which is fine for quick hacking. New boards start with a few example tasks; set `STARTER_TASKS=off` for empty ones.
 
 Open the board in two browser profiles, press **Disconnect** in one, edit in both, then **Reconnect**.
 
@@ -40,7 +40,7 @@ Open the board in two browser profiles, press **Disconnect** in one, edit in bot
 
 ```sh
 npm test                                  # board unit tests (vitest)
-npx playwright install chromium && npm run e2e
+npx playwright install chromium && npm run e2e   # starts its own servers; stop yours first
 cd services/agent && pip install -e '.[dev]' && pytest
 ```
 

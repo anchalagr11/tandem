@@ -10,6 +10,7 @@ import {
   seedBoard,
   setDescription,
   snapshot,
+  STARTER_TASKS,
 } from "./index.ts";
 
 /** Two-way sync between docs, as a server round trip would do. */
@@ -32,6 +33,14 @@ describe("board ops", () => {
     seedBoard(doc);
     seedBoard(doc);
     expect(listColumns(doc).map((c) => c.title)).toEqual(["To do", "In progress", "Done"]);
+  });
+
+  it("can seed starter tasks, once", () => {
+    const doc = new Y.Doc();
+    seedBoard(doc, undefined, { starterTasks: true });
+    seedBoard(doc, undefined, { starterTasks: true });
+    expect(listTasks(doc)).toHaveLength(STARTER_TASKS.length);
+    expect(listTasks(doc, { columnId: listColumns(doc)[1]!.id })).toHaveLength(2);
   });
 
   it("adds, moves and reorders tasks", () => {

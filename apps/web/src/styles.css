@@ -74,3 +74,6 @@ input, textarea { font: inherit; color: inherit; }
 .name-prompt label { display: grid; gap: 6px; font-size: 14px; }
 .name-prompt input { padding: 8px; border: 1px solid var(--line); border-radius: 6px; }
 .name-prompt button { padding: 8px; border: none; border-radius: 6px; background: var(--ink); color: var(--panel); }
+.column-empty { color: var(--muted); font-size: 13px; margin: 4px 4px 8px; }
+.empty code, .empty strong { color: var(--ink); }
+.empty p { margin: 0 0 6px; }

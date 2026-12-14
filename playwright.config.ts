@@ -17,8 +17,10 @@ export default defineConfig({
   webServer: [
     {
       command: "npm run start -w @tandem/sync",
+      env: { STARTER_TASKS: "off" },
       port: 1234,
-      reuseExistingServer: !process.env.CI,
+      // Not reused: the tests need a server started with STARTER_TASKS=off.
+      reuseExistingServer: false,
     },
     {
       command: "npm run dev -w @tandem/web -- --strictPort",

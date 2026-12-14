@@ -56,7 +56,7 @@ function Board({ boardId, userName }: { boardId: string; userName: string }) {
     <div className="app">
       <Header conn={conn} boardId={boardId} />
       {board.columns.length === 0 ? (
-        <p className="empty">Waiting for the board to load from the server…</p>
+        <EmptyState status={conn.status} offline={conn.offline} />
       ) : (
         <main className="columns">
           {board.columns.map((col) => (
@@ -70,6 +70,28 @@ function Board({ boardId, userName }: { boardId: string; userName: string }) {
           ))}
         </main>
       )}
+    </div>
+  );
+}
+
+const SYNC_URL = import.meta.env.VITE_SYNC_URL ?? "ws://localhost:1234";
+
+/** Shown until the server has sent the board (new boards are created there). */
+function EmptyState({ status, offline }: { status: WebSocketStatus; offline: boolean }) {
+  if (offline) {
+    return <p className="empty">You're offline and this board hasn't been loaded yet. Press Reconnect.</p>;
+  }
+  if (status === WebSocketStatus.Connected) {
+    return <p className="empty">Loading the board…</p>;
+  }
+  return (
+    <div className="empty" data-testid="sync-unreachable">
+      <p>
+        <strong>Can't reach the sync server</strong> at <code>{SYNC_URL}</code>.
+      </p>
+      <p>
+        Start it with <code>npm run start -w @tandem/sync</code> and this page will connect by itself.
+      </p>
     </div>
   );
 }
@@ -155,6 +177,7 @@ function ColumnView({
       <h2>
         {column.title} <span className="count">{tasks.length}</span>
       </h2>
+      {tasks.length === 0 && <p className="column-empty">No tasks yet. Add one below or drag one here.</p>}
       <ul>
         {tasks.map((task, i) => (
           <li key={task.id} onDragOver={(e) => e.preventDefault()} onDrop={dropAt(i)}>
