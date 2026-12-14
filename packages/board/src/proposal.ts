@@ -1,6 +1,7 @@
 import type * as Y from "yjs";
 import { addTask, archiveTask, editTask, moveTask, setDescription } from "./ops.ts";
 import { columnsOf, readTask, tasksOf } from "./schema.ts";
+import { taskState, type Receipt } from "./receipt.ts";
 
 /**
  * Semantic board operations. An agent proposal is a list of these, and they
@@ -74,11 +75,19 @@ export function validateOps(doc: Y.Doc, ops: BoardOp[]) {
 
 /**
  * Apply a proposal's ops in a single Yjs transaction: all or nothing.
- * Returns the real ids given to tasks the proposal created, keyed by ref.
+ * Returns the real ids given to created tasks (keyed by ref) and a receipt of
+ * each touched task's state before and after, which undo works from.
  */
-export function applyOps(doc: Y.Doc, ops: BoardOp[], origin?: unknown): Record<string, string> {
+export function applyOps(
+  doc: Y.Doc,
+  ops: BoardOp[],
+  origin?: unknown,
+): { created: Record<string, string>; receipt: Receipt } {
   validateOps(doc, ops);
   const created: Record<string, string> = {};
+  const touched = new Set<string>();
+  for (const op of ops) if (op.type !== "create_task") touched.add(op.taskId);
+  const before = new Map([...touched].filter((id) => tasksOf(doc).has(id)).map((id) => [id, taskState(doc, id)!]));
   const id = (taskId: string) => created[taskId] ?? taskId;
   doc.transact(() => {
     for (const op of ops) {
@@ -114,5 +123,9 @@ export function applyOps(doc: Y.Doc, ops: BoardOp[], origin?: unknown): Record<s
       }
     }
   }, origin);
-  return created;
+  const ids = [...new Set([...before.keys(), ...Object.values(created), ...[...touched].map(id)])];
+  const receipt: Receipt = ids
+    .filter((tid) => tasksOf(doc).has(tid))
+    .map((tid) => ({ taskId: tid, before: before.get(tid) ?? null, after: taskState(doc, tid)! }));
+  return { created, receipt };
 }

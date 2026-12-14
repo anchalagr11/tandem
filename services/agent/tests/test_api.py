@@ -74,8 +74,9 @@ def test_board_changed_underneath_means_nothing_applies(sync) -> None:
     p = ask(c)
     sync.board["tasks"][1]["archived"] = True  # someone archived t2 meanwhile
     r = c.post(f"/proposals/{p['id']}/decision", json={"decision": "approve", "by": "Ben"})
-    assert r.json()["status"] == "failed"
+    assert r.json()["status"] == "cancelled"
     assert "no longer fits" in r.json()["error"]
+    assert r.json()["stale_changes"] == [{"taskId": "t2", "title": "Redesign settings", "fields": ["archived"]}]
     assert sync.applied == []
 
 

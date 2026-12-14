@@ -4,7 +4,8 @@
     "create_task",
     "move_task",
     "edit_task",
-    "archive_task"
+    "archive_task",
+    "post_message"
   ],
   "maxOpsPerProposal": 25,
   "maxArchivesPerProposal": 3,
@@ -12,6 +13,8 @@
   "archiveShareAppliesFrom": 2,
   "maxTitleLength": 200,
   "maxDescriptionLength": 5000,
+  "maxMessagesPerProposal": 2,
+  "maxMessageLength": 1000,
   "assigneesMustBeKnown": true,
   "maxSteps": 12,
   "maxTokensPerRun": 200000

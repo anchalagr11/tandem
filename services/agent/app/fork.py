@@ -19,10 +19,20 @@ Board = dict[str, Any]
 EDITABLE_FIELDS = ("title", "description", "assignee")
 
 
+FINGERPRINT_FIELDS = ("title", "description", "columnId", "assignee", "archived")
+
+
 def fingerprint(task: Task) -> str:
-    """Stable hash of a task's user-visible fields, for staleness checks later."""
-    fields = {k: task.get(k) for k in ("title", "description", "columnId", "assignee", "archived")}
-    return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()[:16]
+    """Stable hash of a task's user-visible fields, used to tell whether a task
+    changed since the agent planned against it.
+
+    Must match fingerprint() in packages/board/src/fingerprint.ts byte for
+    byte: sha256 over a compact JSON array of the fields in a fixed order,
+    first 16 hex chars. policy/fingerprints.json pins shared examples.
+    """
+    values = [task.get(k) for k in FINGERPRINT_FIELDS]
+    canonical = json.dumps(values, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
 
 
 class OpError(ValueError):
@@ -30,8 +40,11 @@ class OpError(ValueError):
 
 
 class BoardFork:
-    def __init__(self, snapshot: Board):
+    def __init__(self, snapshot: Board, targets: list[str] | tuple[str, ...] = ()):
         self.base: Board = copy.deepcopy(snapshot)
+        # Names of outside places the agent may propose a message to (e.g.
+        # "team-chat"). Only names: the URLs stay in the service's config.
+        self.targets = tuple(targets)
         self.columns: list[dict[str, Any]] = copy.deepcopy(snapshot["columns"])
         self.tasks: dict[str, Task] = {t["id"]: copy.deepcopy(t) for t in snapshot["tasks"]}
         # Per-column task order. The fork tracks positions as list order; the
@@ -58,7 +71,8 @@ class BoardFork:
                     "tasks": [self._public(self.tasks[tid]) for tid in self.order[c["id"]]],
                 }
                 for c in self.columns
-            ]
+            ],
+            "message_targets": list(self.targets),
         }
 
     def get(self, task_id: str) -> Task:
@@ -154,13 +168,55 @@ class BoardFork:
         self.order[task["columnId"]].remove(task_id)
         self.ops.append({"type": "archive_task", "taskId": task_id})
 
+    def post_message(self, target: str, text: str) -> None:
+        """An outside action. Nothing is sent now: after approval the outbox sends it."""
+        if target not in self.targets:
+            known = ", ".join(self.targets) or "none configured"
+            raise OpError(f"Unknown message target {target!r} (known: {known}).")
+        if not text.strip():
+            raise OpError("Message text must not be empty.")
+        self.ops.append({"type": "post_message", "target": target, "text": text})
+
+    def replay(self, ops: list[dict[str, Any]]) -> None:
+        """Re-record another proposal's ops on this fork, e.g. on a newer
+        snapshot of the board. Raises OpError (with the op index) on the first
+        op that no longer makes sense. Refs line up because create_task hands
+        them out in order."""
+        for i, op in enumerate(ops):
+            try:
+                kind = op["type"]
+                if kind == "create_task":
+                    ref = self.create_task(
+                        op["columnId"], op["title"], op.get("description") or "", op.get("assignee"), op.get("index")
+                    )
+                    if ref != op["ref"]:
+                        raise OpError(f"ref {op['ref']} out of order")
+                elif kind == "move_task":
+                    self.move_task(op["taskId"], op["columnId"], op.get("index"))
+                elif kind == "edit_task":
+                    changes = {k: op[k] for k in EDITABLE_FIELDS if k in op}
+                    if "assignee" in changes and changes["assignee"] is None:
+                        changes["assignee"] = ""  # edit_task's spelling of "unassign"
+                    self.edit_task(op["taskId"], **changes)
+                elif kind == "archive_task":
+                    self.archive_task(op["taskId"])
+                elif kind == "post_message":
+                    self.post_message(op["target"], op["text"])
+                else:
+                    raise OpError(f"unknown op {kind!r}")
+            except (OpError, KeyError, ValueError) as exc:
+                raise OpError(f"Change {i + 1} no longer fits the board: {exc}") from exc
+
     # ---- proposal pieces --------------------------------------------------
+
+    def board_ops(self) -> list[dict[str, Any]]:
+        return [op for op in self.ops if op["type"] != "post_message"]
 
     def touched_ids(self) -> list[str]:
         seen: list[str] = []
         for op in self.ops:
             tid = op.get("taskId") or op.get("ref")
-            if tid not in seen:
+            if tid and tid not in seen:
                 seen.append(tid)
         return seen
 

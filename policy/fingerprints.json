@@ -1,0 +1,35 @@
+{
+ "$comment": "Shared fingerprint examples. packages/board and services/agent both check these, so the two implementations hash identically.",
+ "examples": [
+  {
+   "task": {
+    "title": "Plan launch",
+    "description": "",
+    "columnId": "c1",
+    "assignee": null,
+    "archived": false
+   },
+   "fingerprint": "a35c65f4d5ce1f31"
+  },
+  {
+   "task": {
+    "title": "Fix \"login\" bug",
+    "description": "line 1\nline 2\ttab \\ slash",
+    "columnId": "c2",
+    "assignee": "Priya",
+    "archived": false
+   },
+   "fingerprint": "b37a27ff9d71c638"
+  },
+  {
+   "task": {
+    "title": "Café ☕ – naïve façade 日本語",
+    "description": "emoji 🎉 and   separator",
+    "columnId": "c3",
+    "assignee": "José",
+    "archived": true
+   },
+   "fingerprint": "17911956e6f94a24"
+  }
+ ]
+}

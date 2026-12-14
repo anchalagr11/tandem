@@ -15,7 +15,7 @@ describe("applyOps", () => {
     const { doc, todo, doing, done, big } = board();
     let transactions = 0;
     doc.on("afterTransaction", () => transactions++);
-    const created = applyOps(
+    const { created } = applyOps(
       doc,
       [
         { type: "create_task", ref: "new-1", columnId: todo, title: "Part 1", assignee: "Sam" },

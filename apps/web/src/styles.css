@@ -147,3 +147,23 @@ input, textarea { font: inherit; color: inherit; }
 .agent-tabs + .proposals { margin-top: 12px; }
 .activity { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 6px; font-size: 12px; }
 .activity time { color: var(--muted); font-variant-numeric: tabular-nums; }
+
+/* Weeks 6-7: stale proposals, outside actions, undo, holding queue */
+.stale { background: #fff6e0; border: 1px solid var(--warn); border-radius: 6px; padding: 6px 8px; margin: 6px 0; font-size: 12px; }
+.stale ul { margin: 4px 0; padding-left: 18px; }
+.outside { margin-top: 8px; border-top: 1px dashed var(--line); padding-top: 6px; }
+.outside-head { font-weight: 600; font-size: 12px; }
+.outside ul { list-style: none; padding: 0; margin: 4px 0 0; display: grid; gap: 4px; }
+.outside-item { background: var(--bg); border-radius: 6px; padding: 6px 8px; }
+.outside-text { color: var(--muted); font-size: 12px; margin-top: 2px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.action-status { margin-left: 6px; font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--line); }
+.action-sent { background: #dff1e8; color: var(--live); }
+.action-dead { background: #f8e0da; color: var(--off); }
+.action-pending, .action-sending { background: #fff6e0; color: var(--warn); }
+.proposal-undone .proposal-status, .proposal-cancelled .proposal-status { color: var(--muted); }
+.undo { margin-top: 8px; border-top: 1px dashed var(--line); padding-top: 6px; }
+.undo p { margin: 4px 0; }
+.undo-conflicts { list-style: none; padding: 0; margin: 4px 0; display: grid; gap: 6px; }
+.undo-conflicts li { background: var(--bg); border-radius: 6px; padding: 6px 8px; }
+.badge { margin-left: 4px; background: var(--off); color: var(--panel); border-radius: 999px; padding: 0 6px; font-size: 11px; }
+.approve:disabled { opacity: 0.5; cursor: default; }

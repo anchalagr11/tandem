@@ -29,6 +29,8 @@ class Policy:
     archive_share_applies_from: int
     max_title_length: int
     max_description_length: int
+    max_messages_per_proposal: int
+    max_message_length: int
     assignees_must_be_known: bool
     max_steps: int
     max_tokens_per_run: int
@@ -45,6 +47,8 @@ class Policy:
             archive_share_applies_from=raw["archiveShareAppliesFrom"],
             max_title_length=raw["maxTitleLength"],
             max_description_length=raw["maxDescriptionLength"],
+            max_messages_per_proposal=raw["maxMessagesPerProposal"],
+            max_message_length=raw["maxMessageLength"],
             assignees_must_be_known=raw["assigneesMustBeKnown"],
             max_steps=raw["maxSteps"],
             max_tokens_per_run=raw["maxTokensPerRun"],
@@ -75,6 +79,7 @@ def check_proposal(
 
     refs: set[str] = set()
     archived: set[str] = set()
+    messages = 0
 
     def exists(task_id: Any) -> bool:
         return isinstance(task_id, str) and (task_id in live_ids or task_id in refs)
@@ -122,6 +127,18 @@ def check_proposal(
                 add("unknown_target", f"No task {op.get('taskId')}.", i)
             else:
                 archived.add(op["taskId"])
+        elif kind == "post_message":
+            messages += 1
+            text = op.get("text")
+            if not isinstance(op.get("target"), str) or not op.get("target"):
+                add("unknown_target", "An outside message needs a target.", i)
+            if not isinstance(text, str) or not text.strip():
+                add("invalid_field", "Message text must not be empty.", i)
+            elif len(text) > policy.max_message_length:
+                add("invalid_field", f"Message is longer than {policy.max_message_length} characters.", i)
+
+    if messages > policy.max_messages_per_proposal:
+        add("too_many_messages", f"{messages} outside messages; the limit is {policy.max_messages_per_proposal}.")
 
     share = len(archived) / len(live) if live else 0
     if len(archived) > policy.max_archives_per_proposal or (

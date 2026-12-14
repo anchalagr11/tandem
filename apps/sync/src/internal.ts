@@ -1,7 +1,23 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Hocuspocus } from "@hocuspocus/server";
 import { readFileSync } from "node:fs";
-import { applyOps, checkProposal, ProposalConflict, snapshot, validateOps, type AgentPolicy, type BoardOp } from "@tandem/board";
+import * as Y from "yjs";
+import {
+  applyOps,
+  applyUndo,
+  checkProposal,
+  planUndo,
+  ProposalConflict,
+  readTask,
+  snapshot,
+  tasksOf,
+  validateOps,
+  type AgentPolicy,
+  type BoardOp,
+  type Receipt,
+  type UndoDecisions,
+} from "@tandem/board";
+import { fingerprint } from "@tandem/board/src/fingerprint.ts";
 
 /**
  * Internal HTTP API used by the agent service. Not for browsers: every call
@@ -9,13 +25,25 @@ import { applyOps, checkProposal, ProposalConflict, snapshot, validateOps, type 
  * it reads a snapshot here and, after a person approves, asks the sync
  * server to apply the proposal's semantic ops to the live board.
  *
- *   POST /internal/snapshot  { board }                     -> { board: snapshot }
- *   POST /internal/apply     { board, proposalId, ops, requestedBy }
- *        -> { created } | 409 { error, opIndex } | 422 { error, violations }
+ *   POST /internal/snapshot  { board }  -> { board: snapshot }
+ *   POST /internal/apply     { board, proposalId, ops, requestedBy, expectedFingerprints }
+ *        -> { created, receipt, alreadyApplied }
+ *         | 409 { kind: "stale", changed }      a task changed since the agent planned
+ *         | 409 { kind: "conflict", opIndex }   an op no longer makes sense
+ *         | 422 { violations }                  the rule check refused it
+ *   POST /internal/undo      { board, proposalId, decisions?, dryRun? }
+ *        -> { steps, conflicts } (dry run) | { reverted, kept }
+ *   POST /internal/tasks     { board, ids }  -> { fingerprints }
  *
  * Apply re-runs the rule checker against the live board, independently of
  * the agent service, so a bug or a forged request there still can't push a
  * disallowed change onto the board.
+ *
+ * Every applied proposal's receipt is kept in the board document itself
+ * (map "agentReceipts"), written in the same transaction as the change. So
+ * apply is idempotent per proposal: if the agent service crashed after the
+ * board changed but before it heard back, asking again returns the stored
+ * receipt instead of applying twice. Undo reads the receipt from there too.
  */
 
 const SECRET = process.env.TANDEM_INTERNAL_SECRET ?? "dev-internal-secret";
@@ -45,7 +73,16 @@ export async function handleInternal(
   if (req.method !== "POST") return send(res, 405, { error: "POST only" }), true;
   if (req.headers["x-tandem-secret"] !== SECRET) return send(res, 401, { error: "bad secret" }), true;
 
-  let body: { board?: string; proposalId?: string; ops?: BoardOp[]; requestedBy?: string };
+  let body: {
+    board?: string;
+    proposalId?: string;
+    ops?: BoardOp[];
+    requestedBy?: string;
+    expectedFingerprints?: Record<string, string>;
+    decisions?: UndoDecisions;
+    dryRun?: boolean;
+    ids?: string[];
+  };
   try {
     body = (await readJson(req)) as typeof body;
   } catch {
@@ -59,50 +96,115 @@ export async function handleInternal(
     if (url === "/internal/snapshot") {
       return send(res, 200, { board: snapshot(doc) }), true;
     }
-    if (url === "/internal/apply") {
-      if (!body.proposalId || !Array.isArray(body.ops)) {
-        return send(res, 400, { error: "proposalId and ops are required" }), true;
+    if (url === "/internal/tasks") {
+      const ids = Array.isArray(body.ids) ? body.ids : [];
+      const fingerprints: Record<string, string | null> = {};
+      for (const id of ids) {
+        const y = tasksOf(doc).get(id);
+        fingerprints[id] = y ? fingerprint(readTask(y)) : null;
       }
-      // Disallowed actions are a policy refusal (422), whatever the board looks like.
-      const disallowed = body.ops.findIndex((op) => !POLICY.allowedActions.includes(String(op?.type)));
-      if (disallowed >= 0) {
-        const violations = [
-          { rule: "action_not_allowed", message: `"${String(body.ops[disallowed]?.type)}" is not an allowed action.`, opIndex: disallowed },
-        ];
-        return send(res, 422, { error: "proposal breaks the agent policy", violations }), true;
-      }
-      // Then staleness (409: the board moved on), then the full policy (422).
-      try {
-        validateOps(doc, body.ops);
-      } catch (err) {
-        if (err instanceof ProposalConflict) {
-          return send(res, 409, { error: err.message, opIndex: err.opIndex }), true;
-        }
-        throw err;
-      }
-      const violations = checkProposal(snapshot(doc), body.ops, POLICY, body.requestedBy ?? null);
-      if (violations.length > 0) {
-        console.warn(`[sync] blocked proposal ${body.proposalId} on ${body.board}:`, violations);
-        return send(res, 422, { error: "proposal breaks the agent policy", violations }), true;
-      }
-      const actor = `agent:${body.proposalId}`;
-      let created: Record<string, string> = {};
-      try {
-        // Hocuspocus tags this transaction as a local change with our context,
-        // so it is broadcast to every browser and persisted like any edit.
-        doc.transact(() => {
-          created = applyOps(doc, body.ops!, actor);
-        }, { source: "local", context: { actor, proposalId: body.proposalId } });
-      } catch (err) {
-        if (err instanceof ProposalConflict) {
-          return send(res, 409, { error: err.message, opIndex: err.opIndex }), true;
-        }
-        throw err;
-      }
-      return send(res, 200, { created, board: snapshot(doc) }), true;
+      return send(res, 200, { fingerprints }), true;
     }
+    if (url === "/internal/apply") return applyRoute(doc, body, res), true;
+    if (url === "/internal/undo") return undoRoute(doc, body, res), true;
     return send(res, 404, { error: "not found" }), true;
   } finally {
     await conn.disconnect({ unloadImmediately: false });
   }
+}
+
+interface StoredReceipt {
+  receipt: Receipt;
+  created: Record<string, string>;
+  appliedAt: string;
+  undoneAt?: string;
+}
+
+const receiptsOf = (doc: Y.Doc) => doc.getMap<string>("agentReceipts");
+const readReceipt = (doc: Y.Doc, id: string): StoredReceipt | null => {
+  const raw = receiptsOf(doc).get(id);
+  return raw ? (JSON.parse(raw) as StoredReceipt) : null;
+};
+
+function applyRoute(
+  doc: Y.Doc,
+  body: { board?: string; proposalId?: string; ops?: BoardOp[]; requestedBy?: string; expectedFingerprints?: Record<string, string> },
+  res: ServerResponse,
+) {
+  if (!body.proposalId || !Array.isArray(body.ops)) {
+    return send(res, 400, { error: "proposalId and ops are required" });
+  }
+  const proposalId = body.proposalId;
+  // Idempotent: a proposal is applied at most once, whatever retries happen.
+  const done = readReceipt(doc, proposalId);
+  if (done) return send(res, 200, { created: done.created, receipt: done.receipt, alreadyApplied: true });
+
+  // Disallowed actions are a policy refusal (422), whatever the board looks like.
+  // Outside actions are sent by the agent service's outbox, never applied here.
+  const disallowed = body.ops.findIndex(
+    (op) => !POLICY.allowedActions.includes(String(op?.type)) || String(op?.type) === "post_message",
+  );
+  if (disallowed >= 0) {
+    const violations = [
+      { rule: "action_not_allowed", message: `"${String(body.ops[disallowed]?.type)}" is not an allowed board action.`, opIndex: disallowed },
+    ];
+    return send(res, 422, { error: "proposal breaks the agent policy", violations });
+  }
+  // Then staleness (409: the board moved on since the agent planned)...
+  const changed: string[] = [];
+  for (const [id, expected] of Object.entries(body.expectedFingerprints ?? {})) {
+    const y = tasksOf(doc).get(id);
+    if (!y || fingerprint(readTask(y)) !== expected) changed.push(id);
+  }
+  if (changed.length > 0) {
+    return send(res, 409, { kind: "stale", error: "the board changed since the agent planned", changed });
+  }
+  try {
+    validateOps(doc, body.ops);
+  } catch (err) {
+    if (err instanceof ProposalConflict) {
+      return send(res, 409, { kind: "conflict", error: err.message, opIndex: err.opIndex });
+    }
+    throw err;
+  }
+  // ...then the full policy (422).
+  const violations = checkProposal(snapshot(doc), body.ops, POLICY, body.requestedBy ?? null);
+  if (violations.length > 0) {
+    console.warn(`[sync] blocked proposal ${proposalId} on ${body.board}:`, violations);
+    return send(res, 422, { error: "proposal breaks the agent policy", violations });
+  }
+  const actor = `agent:${proposalId}`;
+  let result: { created: Record<string, string>; receipt: Receipt } = { created: {}, receipt: [] };
+  // Hocuspocus tags this transaction as a local change with our context, so
+  // it is broadcast to every browser and persisted like any edit. The
+  // receipt is written in the same transaction: both land or neither does.
+  doc.transact(
+    () => {
+      result = applyOps(doc, body.ops!, actor);
+      const stored: StoredReceipt = { ...result, appliedAt: new Date().toISOString() };
+      receiptsOf(doc).set(proposalId, JSON.stringify(stored));
+    },
+    { source: "local", context: { actor, proposalId } },
+  );
+  return send(res, 200, { ...result, alreadyApplied: false });
+}
+
+function undoRoute(
+  doc: Y.Doc,
+  body: { proposalId?: string; decisions?: UndoDecisions; dryRun?: boolean; requestedBy?: string },
+  res: ServerResponse,
+) {
+  if (!body.proposalId) return send(res, 400, { error: "proposalId is required" });
+  const stored = readReceipt(doc, body.proposalId);
+  if (!stored) return send(res, 404, { error: "this proposal was never applied to the board" });
+  if (stored.undoneAt) return send(res, 409, { error: "already undone", undoneAt: stored.undoneAt });
+  if (body.dryRun) return send(res, 200, planUndo(doc, stored.receipt));
+  const actor = `undo:${body.proposalId}`;
+  const origin = { source: "local", context: { actor, proposalId: body.proposalId, by: body.requestedBy } };
+  let result: ReturnType<typeof applyUndo> = { reverted: [], kept: [] };
+  doc.transact(() => {
+    result = applyUndo(doc, stored.receipt, body.decisions ?? {}, origin);
+    receiptsOf(doc).set(body.proposalId!, JSON.stringify({ ...stored, undoneAt: new Date().toISOString() }));
+  }, origin);
+  return send(res, 200, result);
 }

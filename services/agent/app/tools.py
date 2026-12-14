@@ -1,6 +1,8 @@
 """Tools the agent can call. Read tools look at the fork; write tools edit
 the fork only and are recorded as proposed ops. Nothing here can reach the
-live board, Slack, GitHub or anything else."""
+live board, Slack, GitHub or anything else: post_message only records a
+proposed outside message, which is sent by the outbox after a person
+approves."""
 
 from __future__ import annotations
 
@@ -15,7 +17,10 @@ _opt_int = {"type": "integer", "minimum": 0, "description": "0-based position in
 TOOLS: list[dict[str, Any]] = [
     {
         "name": "view_board",
-        "description": "Show every column and its tasks (id, title, description, assignee), in board order.",
+        "description": (
+            "Show every column and its tasks (id, title, description, assignee), in board order, "
+            "and the names of places you may propose a message to (message_targets)."
+        ),
         "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
     {
@@ -74,6 +79,19 @@ TOOLS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "post_message",
+        "description": (
+            "Propose a short message to a team channel listed in view_board's message_targets, e.g. to tell "
+            "people what changed. It is only sent after a person approves the proposal. At most 2 per proposal."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {"target": _str, "text": {"type": "string", "maxLength": 1000}},
+            "required": ["target", "text"],
+            "additionalProperties": False,
+        },
+    },
 ]
 
 _TOOL_NAMES = {t["name"] for t in TOOLS}
@@ -125,5 +143,8 @@ def run_tool(fork: BoardFork, name: str, args: dict[str, Any], max_ops: int) -> 
             assignee=args.get("assignee"),
         )
         return "Proposed edit."
+    if name == "post_message":
+        fork.post_message(s("target"), s("text"))
+        return "Proposed message (sent only after approval)."
     fork.archive_task(s("task_id"))
     return "Proposed archive."

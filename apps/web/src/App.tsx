@@ -72,7 +72,11 @@ function Board({ boardId, userName }: { boardId: string; userName: string }) {
             ))}
           </main>
         )}
-        <AgentPanel boardId={boardId} userName={userName} />
+        <AgentPanel
+          boardId={boardId}
+          userName={userName}
+          online={!conn.offline && conn.status === WebSocketStatus.Connected}
+        />
       </div>
     </div>
   );

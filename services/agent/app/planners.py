@@ -172,6 +172,15 @@ class DemoPlanner:
             n += 2
             split += 1
         summary = f"Split {split} tasks in In progress into {n} parts, shared across {len(people)} people."
+        # "...and announce it" / "post to team chat": propose one outside message.
+        wants_post = any(w in request.lower() for w in ("announce", "post", "tell the team", "let the team know"))
+        if wants_post and fork.targets and split and len(fork.ops) < self.max_ops:
+            run_tool(
+                fork, "post_message",
+                {"target": fork.targets[0], "text": f"Heads up: the agent split {split} in-progress tasks into parts."},
+                self.max_ops,
+            )
+            summary += f" Will post a note to {fork.targets[0]} once approved."
         if split < len(doing["tasks"]):
             summary += f" Stopped at the limit of {self.max_ops} changes; {len(doing['tasks']) - split} left as they were."
         return PlanResult(summary=summary, usage={"steps": 1})

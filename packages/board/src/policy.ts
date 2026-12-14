@@ -23,6 +23,9 @@ export interface AgentPolicy {
   archiveShareAppliesFrom: number;
   maxTitleLength: number;
   maxDescriptionLength: number;
+  /** Outside actions (post_message) per proposal, and their length. */
+  maxMessagesPerProposal: number;
+  maxMessageLength: number;
   /** Assignees must already be assigned somewhere on the board, or be the requester. */
   assigneesMustBeKnown: boolean;
   maxSteps: number;
@@ -35,7 +38,8 @@ export type RuleId =
   | "bulk_archive"
   | "invalid_field"
   | "unknown_assignee"
-  | "unknown_target";
+  | "unknown_target"
+  | "too_many_messages";
 
 export interface Violation {
   rule: RuleId;
@@ -72,6 +76,7 @@ export function checkProposal(
 
   const refs = new Set<string>();
   const archived = new Set<string>();
+  let messages = 0;
   const exists = (id: unknown) => typeof id === "string" && (liveIds.has(id) || refs.has(id));
 
   ops.forEach((raw, i) => {
@@ -118,8 +123,21 @@ export function checkProposal(
         if (!exists(op.taskId)) add("unknown_target", `No task ${String(op.taskId)}.`, i);
         else archived.add(op.taskId as string);
         break;
+      case "post_message": {
+        messages += 1;
+        const text = op.text;
+        if (typeof op.target !== "string" || !op.target) add("unknown_target", "An outside message needs a target.", i);
+        if (typeof text !== "string" || !text.trim()) add("invalid_field", "Message text must not be empty.", i);
+        else if (text.length > policy.maxMessageLength)
+          add("invalid_field", `Message is longer than ${policy.maxMessageLength} characters.`, i);
+        break;
+      }
     }
   });
+
+  if (messages > policy.maxMessagesPerProposal) {
+    add("too_many_messages", `${messages} outside messages; the limit is ${policy.maxMessagesPerProposal}.`);
+  }
 
   const share = live.length ? archived.size / live.length : 0;
   if (archived.size > policy.maxArchivesPerProposal || (archived.size >= policy.archiveShareAppliesFrom && share > policy.maxArchiveShare)) {
