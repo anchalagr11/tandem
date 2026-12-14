@@ -37,3 +37,22 @@ def test_concurrent_decisions_only_one_wins(store) -> None:
     winners = [r for r in results if r is not None]
     assert len(winners) == 1
     assert store.get(p["id"])["status"] == winners[0]["status"]
+
+
+def test_one_draft_per_board_even_when_racing(store) -> None:
+    from app.store import BoardBusy
+
+    board = f"board-busy-{os.getpid()}-{id(store)}"
+
+    def attempt(_: int):
+        try:
+            return store.create(board, "x", "Ana", "demo")
+        except BoardBusy:
+            return None
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        created = [p for p in pool.map(attempt, range(8)) if p]
+    assert len(created) == 1
+    # Once that draft finishes, the board is free again.
+    store.update(created[0]["id"], status="pending")
+    assert store.create(board, "y", "Ben", "demo")["status"] == "drafting"

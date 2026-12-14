@@ -21,6 +21,9 @@ from .tools import TOOLS, TooManyOps, run_tool
 
 log = logging.getLogger(__name__)
 
+MAX_STEPS = 12
+MAX_OPS = 25  # changes per proposal, for every planner
+
 
 @dataclass
 class PlanResult:
@@ -51,7 +54,9 @@ When you are done, reply with one or two sentences summarizing the proposal for 
 class ClaudePlanner:
     name = "claude"
 
-    def __init__(self, model: str = "claude-opus-5-5", max_steps: int = 12, max_ops: int = 25, client: Any = None):
+    def __init__(
+        self, model: str = "claude-opus-5-5", max_steps: int = MAX_STEPS, max_ops: int = MAX_OPS, client: Any = None
+    ):
         import anthropic
 
         self.client = client or anthropic.Anthropic()
@@ -103,32 +108,42 @@ class ClaudePlanner:
 class DemoPlanner:
     name = "demo"
 
+    def __init__(self, max_ops: int = MAX_OPS):
+        self.max_ops = max_ops
+
     def plan(self, fork: BoardFork, request: str) -> PlanResult:
         board = fork.view()
         doing = next((c for c in board["columns"] if c["title"].lower() == "in progress"), None)
         if doing is None or not doing["tasks"]:
             return PlanResult(summary="There are no tasks in In progress to split.")
         people = sorted({t["assignee"] for c in board["columns"] for t in c["tasks"] if t["assignee"]}) or [None]
-        n = 0
+        n = split = 0
+        # Same tools and limits as the real agent: each task needs 3 changes,
+        # and a task is only split if all 3 fit under the cap.
         for task in doing["tasks"]:
+            if len(fork.ops) + 3 > self.max_ops:
+                break
             for part in (1, 2):
-                fork.create_task(
-                    doing["id"],
-                    f"{task['title']} (part {part})",
-                    description=f"Split from: {task['title']}",
-                    assignee=people[n % len(people)],
-                )
+                args = {"column_id": doing["id"], "title": f"{task['title']} (part {part})",
+                        "description": f"Split from: {task['title']}"}
+                if people[n % len(people)]:
+                    args["assignee"] = people[n % len(people)]
+                run_tool(fork, "create_task", args, self.max_ops)
                 n += 1
-            fork.archive_task(task["id"])
-        return PlanResult(
-            summary=f"Split {len(doing['tasks'])} tasks in In progress into {n} parts, shared across {len(people)} people."
-        )
+            run_tool(fork, "archive_task", {"task_id": task["id"]}, self.max_ops)
+            split += 1
+        summary = f"Split {split} tasks in In progress into {n} parts, shared across {len(people)} people."
+        if split < len(doing["tasks"]):
+            summary += f" Stopped at the limit of {self.max_ops} changes; {len(doing['tasks']) - split} left as they were."
+        return PlanResult(summary=summary)
 
 
 class ScriptedPlanner:
     name = "scripted"
 
-    def __init__(self, calls: list[tuple[str, dict[str, Any]]], summary: str = "Scripted proposal.", max_ops: int = 25):
+    def __init__(
+        self, calls: list[tuple[str, dict[str, Any]]], summary: str = "Scripted proposal.", max_ops: int = MAX_OPS
+    ):
         self.calls = calls
         self.summary = summary
         self.max_ops = max_ops

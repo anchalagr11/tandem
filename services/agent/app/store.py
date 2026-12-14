@@ -22,12 +22,18 @@ UPDATABLE = {"status", "summary", "ops", "preview", "base_fingerprints", "error"
 Proposal = dict[str, Any]
 
 
+class BoardBusy(Exception):
+    """The agent is already drafting a proposal for this board."""
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
 class Store(Protocol):
-    def create(self, board: str, request: str, requested_by: str, planner: str) -> Proposal: ...
+    def create(self, board: str, request: str, requested_by: str, planner: str) -> Proposal:
+        """Create a proposal in `drafting`. Raises BoardBusy if one is already drafting for the board."""
+        ...
     def get(self, proposal_id: str) -> Proposal | None: ...
     def list(self, board: str, limit: int = 20) -> list[Proposal]: ...
     def update(self, proposal_id: str, **fields: Any) -> None: ...
@@ -48,6 +54,8 @@ class MemoryStore:
             status="drafting", ops=[], preview=[], base_fingerprints={}, created_at=_now(),
         )
         with self._lock:
+            if any(r["board"] == board and r["status"] == "drafting" for r in self._rows.values()):
+                raise BoardBusy(board)
             self._rows[row["id"]] = row
         return dict(row)
 
@@ -98,13 +106,18 @@ class PostgresStore:
         return self._Jsonb(value) if key in ("ops", "preview", "base_fingerprints") else value
 
     def create(self, board: str, request: str, requested_by: str, planner: str) -> Proposal:
+        from psycopg.errors import UniqueViolation
+
         pid = str(uuid.uuid4())
         with self.pool.connection() as conn:
-            row = conn.execute(
-                f"INSERT INTO proposals (id, board, request, requested_by, planner, status) "
-                f"VALUES (%s, %s, %s, %s, %s, 'drafting') RETURNING {', '.join(FIELDS)}",
-                (pid, board, request, requested_by, planner),
-            ).fetchone()
+            try:
+                row = conn.execute(
+                    f"INSERT INTO proposals (id, board, request, requested_by, planner, status) "
+                    f"VALUES (%s, %s, %s, %s, %s, 'drafting') RETURNING {', '.join(FIELDS)}",
+                    (pid, board, request, requested_by, planner),
+                ).fetchone()
+            except UniqueViolation as exc:  # proposals_one_draft_per_board
+                raise BoardBusy(board) from exc
         return self._row(row)  # type: ignore[return-value]
 
     def get(self, proposal_id: str) -> Proposal | None:

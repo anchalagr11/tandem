@@ -25,8 +25,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from .fork import BoardFork
-from .planners import ClaudePlanner, DemoPlanner, Planner, PlannerError
-from .store import MemoryStore, PostgresStore, Store
+from .planners import MAX_OPS, ClaudePlanner, DemoPlanner, Planner, PlannerError
+from .store import BoardBusy, MemoryStore, PostgresStore, Store
 from .sync_client import ApplyConflict, HttpSyncClient, SyncClient
 
 log = logging.getLogger("tandem.agent")
@@ -46,7 +46,13 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def create_app(store: Store, sync: SyncClient, planner: Planner, cors_origins: list[str] | None = None) -> FastAPI:
+def create_app(
+    store: Store,
+    sync: SyncClient,
+    planner: Planner,
+    cors_origins: list[str] | None = None,
+    max_ops: int = MAX_OPS,
+) -> FastAPI:
     app = FastAPI(title="Tandem agent service")
     app.add_middleware(
         CORSMiddleware,
@@ -59,6 +65,9 @@ def create_app(store: Store, sync: SyncClient, planner: Planner, cors_origins: l
         try:
             fork = BoardFork(sync.snapshot(board))
             result = planner.plan(fork, request)
+            # Enforced here for every planner, whatever it does internally.
+            if len(fork.ops) > max_ops:
+                raise PlannerError(f"The proposal has {len(fork.ops)} changes; the limit is {max_ops}.")
             store.update(
                 proposal_id,
                 status="pending" if fork.ops else "no_changes",
@@ -80,10 +89,12 @@ def create_app(store: Store, sync: SyncClient, planner: Planner, cors_origins: l
 
     @app.post("/boards/{board}/proposals", status_code=202)
     def ask_agent(board: str, body: ProposalRequest, tasks: BackgroundTasks) -> dict[str, Any]:
-        # One agent run per board at a time, so a busy board can't pile up work.
-        if any(p["status"] == "drafting" for p in store.list(board, limit=10)):
-            raise HTTPException(429, "The agent is already working on this board.")
-        proposal = store.create(board, body.request, body.requested_by, planner.name)
+        # One agent run per board at a time, reserved atomically by the store,
+        # so a busy board can't pile up work or duplicate model calls.
+        try:
+            proposal = store.create(board, body.request, body.requested_by, planner.name)
+        except BoardBusy:
+            raise HTTPException(429, "The agent is already working on this board.") from None
         tasks.add_task(draft, proposal["id"], board, body.request)
         return proposal
 

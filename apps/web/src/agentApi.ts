@@ -9,6 +9,8 @@ export interface PreviewTask {
   description: string;
   assignee: string | null;
   column: string;
+  /** 1-based position within the column. */
+  position: number | null;
 }
 
 export interface PreviewChange {

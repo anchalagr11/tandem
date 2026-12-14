@@ -172,6 +172,8 @@ class BoardFork:
     def preview(self) -> list[dict[str, Any]]:
         """One entry per touched task: its state before and after the proposal."""
         base = {t["id"]: t for t in self.base["tasks"]}
+        base_fork = BoardFork(self.base)  # for "before" positions
+        moved = {op["taskId"] for op in self.ops if op["type"] == "move_task"}
         out = []
         for tid in self.touched_ids():
             before = base.get(tid)
@@ -180,7 +182,7 @@ class BoardFork:
                 kind = "created"
             elif after["archived"]:
                 kind = "archived"
-            elif after["columnId"] != before["columnId"]:
+            elif after["columnId"] != before["columnId"] or tid in moved:
                 kind = "moved"
             else:
                 kind = "edited"
@@ -188,16 +190,19 @@ class BoardFork:
                 {
                     "taskId": tid,
                     "kind": kind,
-                    "before": self._preview_task(before) if before else None,
+                    "before": base_fork._preview_task(before) if before else None,
                     "after": None if after["archived"] else self._preview_task(after),
                 }
             )
         return out
 
     def _preview_task(self, t: Task) -> dict[str, Any]:
+        col = self.order.get(t["columnId"], [])
         return {
             "title": t["title"],
             "description": t["description"],
             "assignee": t["assignee"],
             "column": self.column_title(t["columnId"]),
+            # 1-based position in its column, so reorders show up in the diff.
+            "position": col.index(t["id"]) + 1 if t["id"] in col else None,
         }

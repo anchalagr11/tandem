@@ -94,3 +94,34 @@ def test_lists_proposals_newest_first(sync) -> None:
     second = ask(c)
     assert [p["id"] for p in c.get("/boards/b1/proposals").json()] == [second["id"], first["id"]]
     assert c.get("/boards/other/proposals").json() == []
+
+
+def test_op_cap_applies_to_every_planner(sync) -> None:
+    def flood(fork):
+        for i in range(30):  # bypasses the tools' own cap on purpose
+            fork.create_task("c-todo", f"task {i}")
+
+    p = ask(client(sync, FnPlanner(flood)))
+    assert p["status"] == "failed"
+    assert "30 changes" in p["error"] and "limit is 25" in p["error"]
+    assert p["ops"] == []
+
+
+def test_demo_planner_stays_under_the_cap(sync) -> None:
+    sync.board["tasks"] += [
+        {"id": f"x{i}", "title": f"Extra {i}", "description": "", "columnId": "c-doing",
+         "order": f"b{i}", "assignee": None, "archived": False}
+        for i in range(8)
+    ]  # 10 tasks in progress -> would need 30 changes
+    p = ask(client(sync))
+    assert p["status"] == "pending"
+    assert len(p["ops"]) == 24  # 8 tasks x 3 changes
+    assert "Stopped at the limit of 25" in p["summary"]
+
+
+def test_busy_board_returns_429(sync) -> None:
+    store = MemoryStore()
+    store.create("b1", "already running", "Ana", "demo")
+    c = TestClient(create_app(store, sync, DemoPlanner()))
+    r = c.post("/boards/b1/proposals", json={"request": "again", "requested_by": "Ben"})
+    assert r.status_code == 429

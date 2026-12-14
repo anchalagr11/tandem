@@ -127,11 +127,12 @@ function ProposalCard({
 const FIELDS: { key: keyof PreviewTask; label: string }[] = [
   { key: "title", label: "Title" },
   { key: "column", label: "Column" },
+  { key: "position", label: "Position" },
   { key: "assignee", label: "Assignee" },
   { key: "description", label: "Description" },
 ];
 
-const show = (v: string | null) => (v ? v : "—");
+const show = (v: string | number | null) => (v === null || v === "" ? "—" : String(v));
 
 function ChangeRow({ change: c }: { change: PreviewChange }) {
   const title = (c.after ?? c.before)!.title;

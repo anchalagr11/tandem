@@ -47,3 +47,12 @@ def test_bad_ids_are_rejected() -> None:
     fork.archive_task("t1")
     with pytest.raises(OpError):
         fork.edit_task("t1", title="archived already")
+
+
+def test_same_column_reorder_shows_as_a_move_with_positions() -> None:
+    fork = BoardFork(make_board())
+    fork.move_task("t3", "c-doing", 0)  # Fix login bug: 2nd -> 1st in In progress
+    [change] = fork.preview()
+    assert change["kind"] == "moved"
+    assert change["before"]["column"] == change["after"]["column"] == "In progress"
+    assert (change["before"]["position"], change["after"]["position"]) == (2, 1)
