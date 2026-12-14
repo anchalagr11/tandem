@@ -16,14 +16,14 @@ from typing import Any, Protocol
 FIELDS = (
     "id", "board", "request", "requested_by", "planner", "status", "summary", "ops", "preview",
     "base_fingerprints", "error", "decided_by", "created_at", "decided_at", "finished_at",
-    "violations", "usage", "revision", "stale_changes", "receipt", "undone_by", "undone_at",
+    "violations", "usage", "revision", "stale_changes", "receipt", "undone_by", "undone_at", "skipped",
 )
 UPDATABLE = {
     "status", "summary", "ops", "preview", "base_fingerprints", "error", "finished_at", "violations", "usage",
-    "revision", "stale_changes", "receipt", "decided_by", "decided_at", "undone_by", "undone_at",
+    "revision", "stale_changes", "receipt", "decided_by", "decided_at", "undone_by", "undone_at", "skipped",
 }
 JSON_FIELDS = {"ops", "preview", "base_fingerprints", "violations", "usage", "details", "stale_changes", "receipt",
-               "payload", "errors"}
+               "skipped", "payload", "errors"}
 OUTBOX_FIELDS = (
     "id", "board", "proposal_id", "idx", "kind", "target", "payload", "idempotency_key", "status", "attempts",
     "next_attempt_at", "errors", "created_at", "updated_at", "sent_at",
@@ -67,6 +67,10 @@ class Store(Protocol):
         ...
 
     def by_status(self, status: str) -> list[Proposal]: ...
+
+    def count_recent(self, board: str, seconds: float) -> int:
+        """How many agent requests this board made in the last `seconds`."""
+        ...
 
     # ---- outbox -----------------------------------------------------------
     def outbox_enqueue(self, board: str, proposal_id: str, items: list[dict[str, Any]]) -> None:
@@ -113,7 +117,7 @@ class MemoryStore:
         row.update(
             id=str(uuid.uuid4()), board=board, request=request, requested_by=requested_by, planner=planner,
             status="drafting", ops=[], preview=[], base_fingerprints={}, violations=[], usage={}, created_at=_now(),
-            revision=1, stale_changes=[],
+            revision=1, stale_changes=[], skipped=[],
         )
         with self._lock:
             if any(r["board"] == board and r["status"] == "drafting" for r in self._rows.values()):
@@ -176,6 +180,11 @@ class MemoryStore:
     def by_status(self, status: str) -> list[Proposal]:
         with self._lock:
             return [dict(r) for r in self._rows.values() if r["status"] == status]
+
+    def count_recent(self, board: str, seconds: float) -> int:
+        cutoff = _now().timestamp() - seconds
+        with self._lock:
+            return sum(1 for r in self._rows.values() if r["board"] == board and r["created_at"].timestamp() >= cutoff)
 
     def outbox_enqueue(self, board: str, proposal_id: str, items: list[dict[str, Any]]) -> None:
         with self._lock:
@@ -365,6 +374,14 @@ class PostgresStore:
         with self.pool.connection() as conn:
             rows = conn.execute(f"SELECT {', '.join(FIELDS)} FROM proposals WHERE status = %s", (status,)).fetchall()
         return [self._row(r) for r in rows]  # type: ignore[misc]
+
+    def count_recent(self, board: str, seconds: float) -> int:
+        with self.pool.connection() as conn:
+            row = conn.execute(
+                "SELECT count(*) FROM proposals WHERE board = %s AND created_at >= now() - make_interval(secs => %s)",
+                (board, seconds),
+            ).fetchone()
+        return int(row[0])  # type: ignore[index]
 
     # ---- outbox -----------------------------------------------------------
 

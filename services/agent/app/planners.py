@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol
 
@@ -138,12 +139,21 @@ class DemoPlanner:
 
     name = "demo"
 
-    def __init__(self, max_ops: int = MAX_OPS):
+    def __init__(self, max_ops: int = MAX_OPS, delay: float = 0.0):
         self.max_ops = max_ops
+        # Seconds to "think" before answering (AGENT_DEMO_DELAY), so the demo
+        # has time to go offline and edit while the agent works. The off
+        # switch is still checked several times a second.
+        self.delay = delay
 
     def plan(self, fork: BoardFork, request: str, guard: Guard | None = None) -> PlanResult:
         if guard:
             guard()
+        deadline = time.monotonic() + self.delay
+        while time.monotonic() < deadline:
+            time.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
+            if guard:
+                guard()
         board = fork.view()
         doing = next((c for c in board["columns"] if c["title"].lower() == "in progress"), None)
         if doing is None or not doing["tasks"]:
