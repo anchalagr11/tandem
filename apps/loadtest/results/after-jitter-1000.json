@@ -1,0 +1,38 @@
+{
+  "label": "after-jitter-1000",
+  "at": "2026-12-14T20:36:46.039Z",
+  "clients": 50,
+  "tasksPerClient": 40,
+  "keystrokesPerClient": 1500,
+  "jitterMs": 1000,
+  "offlineQueueFix": true,
+  "serverFlushDelay": "default (0)",
+  "tasksOnBoard": 2000,
+  "offlineUpdateKb": {
+    "median": 13,
+    "total": 633
+  },
+  "reconnectMs": {
+    "p50": 525,
+    "max": 1258
+  },
+  "converged": "52/52",
+  "convergenceMs": {
+    "p50": 1359,
+    "p95": 1392,
+    "max": 1392,
+    "all": 1394
+  },
+  "presenceDelayMs": {
+    "calmP50": 2,
+    "p50": 1,
+    "p95": 44,
+    "p99": 52,
+    "max": 52
+  },
+  "presencePingsLost": "3/46",
+  "presenceLongestGapMs": 336,
+  "unexpectedDisconnects": 0,
+  "serverPeakCpuPct": 78,
+  "serverPeakRssMb": 140
+}

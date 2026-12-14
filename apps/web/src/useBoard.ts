@@ -2,7 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import * as Y from "yjs";
 import { IndexeddbPersistence } from "y-indexeddb";
 import { HocuspocusProvider, WebSocketStatus } from "@hocuspocus/provider";
-import { snapshot } from "@tandem/board";
+import { skipQueuedUpdatesWhileOffline, snapshot } from "@tandem/board";
 import { colorFor } from "./session.ts";
 
 const SYNC_URL = import.meta.env.VITE_SYNC_URL ?? "ws://localhost:1234";
@@ -41,6 +41,9 @@ function open(boardId: string): Conn {
   // are merged with the server when the provider reconnects.
   const local = new IndexeddbPersistence(`tandem:${boardId}`, doc);
   const provider = new HocuspocusProvider({ url: SYNC_URL, name: boardId, document: doc });
+  // Offline edits reach the server through the reconnect handshake as one
+  // diff, not as a replay of every keystroke (see docs/load-test.md).
+  skipQueuedUpdatesWhileOffline(provider);
 
   // External store for React: a JSON snapshot rebuilt on every doc update.
   let current = snapshot(doc);

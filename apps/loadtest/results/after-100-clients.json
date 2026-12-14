@@ -1,0 +1,38 @@
+{
+  "label": "after-100-clients",
+  "at": "2026-12-14T20:36:56.453Z",
+  "clients": 100,
+  "tasksPerClient": 40,
+  "keystrokesPerClient": 1500,
+  "jitterMs": 0,
+  "offlineQueueFix": true,
+  "serverFlushDelay": "default (0)",
+  "tasksOnBoard": 4000,
+  "offlineUpdateKb": {
+    "median": 13,
+    "total": 1268
+  },
+  "reconnectMs": {
+    "p50": 931,
+    "max": 3666
+  },
+  "converged": "102/102",
+  "convergenceMs": {
+    "p50": 3736,
+    "p95": 3987,
+    "max": 4065,
+    "all": 4065
+  },
+  "presenceDelayMs": {
+    "calmP50": 1,
+    "p50": 2,
+    "p95": 44,
+    "p99": 54,
+    "max": 54
+  },
+  "presencePingsLost": "41/97",
+  "presenceLongestGapMs": 960,
+  "unexpectedDisconnects": 0,
+  "serverPeakCpuPct": 131,
+  "serverPeakRssMb": 161
+}

@@ -10,6 +10,12 @@ const databaseUrl = process.env.DATABASE_URL;
 // STARTER_TASKS=off for empty boards (the e2e tests do).
 const starterTasks = process.env.STARTER_TASKS !== "off";
 
+// Broadcast batching (see docs/load-test.md). "off" sends each update as it
+// arrives instead of merging a batch first.
+const flushDelayEnv = process.env.SYNC_FLUSH_DELAY;
+const flushDelay = flushDelayEnv === undefined ? undefined : flushDelayEnv === "off" ? false : Number(flushDelayEnv);
+const flushMaxBytes = process.env.SYNC_FLUSH_MAX_BYTES ? Number(process.env.SYNC_FLUSH_MAX_BYTES) : undefined;
+
 const extensions: Extension[] = [];
 
 if (databaseUrl) {
@@ -30,6 +36,8 @@ const server = new Server({
   port,
   name: "tandem-sync",
   extensions,
+  ...(flushDelay !== undefined ? { flushDelay } : {}),
+  ...(flushMaxBytes !== undefined ? { flushMaxBytes } : {}),
   // Seed new boards on the server, never in the browser. If two offline
   // browsers each seeded a fresh board they would end up with six columns.
   async onRequest({ request, response, instance }) {
