@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { agentApi, type PreviewChange, type PreviewTask, type Proposal } from "./agentApi.ts";
+import { agentApi, type AuditEntry, type PreviewChange, type PreviewTask, type Proposal } from "./agentApi.ts";
 
 const STATUS_LABEL: Record<Proposal["status"], string> = {
   drafting: "Agent is working…",
@@ -8,6 +8,7 @@ const STATUS_LABEL: Record<Proposal["status"], string> = {
   applied: "Applied",
   rejected: "Rejected",
   failed: "Failed",
+  blocked: "Blocked by the rules",
   no_changes: "No changes",
 };
 
@@ -18,15 +19,27 @@ const STATUS_LABEL: Record<Proposal["status"], string> = {
 export function AgentPanel({ boardId, userName }: { boardId: string; userName: string }) {
   const [proposals, setProposals] = useState<Proposal[]>([]);
   const [request, setRequest] = useState("");
+  // Action errors stay until the next action; connection errors clear on the next good poll.
   const [error, setError] = useState<string | null>(null);
+  const [connError, setConnError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [enabled, setEnabled] = useState(true);
+  const [tab, setTab] = useState<"proposals" | "activity">("proposals");
+  const [audit, setAudit] = useState<AuditEntry[]>([]);
 
   const refresh = useCallback(async () => {
     try {
-      setProposals(await agentApi.list(boardId));
-      setError(null);
+      const [list, status, log] = await Promise.all([
+        agentApi.list(boardId),
+        agentApi.agentStatus(boardId),
+        agentApi.audit(boardId),
+      ]);
+      setProposals(list);
+      setEnabled(status.enabled);
+      setAudit(log);
+      setConnError(null);
     } catch {
-      setError(`Can't reach the agent service at ${agentApi.url}.`);
+      setConnError(`Can't reach the agent service at ${agentApi.url}.`);
     }
   }, [boardId]);
 
@@ -42,6 +55,7 @@ export function AgentPanel({ boardId, userName }: { boardId: string; userName: s
     e.preventDefault();
     if (!request.trim()) return;
     setBusy(true);
+    setError(null);
     try {
       await agentApi.ask(boardId, request.trim(), userName);
       setRequest("");
@@ -53,7 +67,18 @@ export function AgentPanel({ boardId, userName }: { boardId: string; userName: s
     }
   };
 
+  const toggleAgent = async () => {
+    setError(null);
+    try {
+      await agentApi.setAgent(boardId, !enabled, userName);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+    await refresh();
+  };
+
   const decide = async (id: string, decision: "approve" | "reject") => {
+    setError(null);
     try {
       await agentApi.decide(id, decision, userName);
     } catch (err) {
@@ -64,7 +89,18 @@ export function AgentPanel({ boardId, userName }: { boardId: string; userName: s
 
   return (
     <aside className="agent" data-testid="agent-panel">
-      <h2>Agent</h2>
+      <div className="agent-head">
+        <h2>Agent</h2>
+        <button
+          className={`agent-switch ${enabled ? "on" : "off"}`}
+          onClick={toggleAgent}
+          data-testid="agent-switch"
+          title={enabled ? "Stop the agent on this board" : "Let the agent work on this board again"}
+        >
+          {enabled ? "On" : "Off"}
+        </button>
+      </div>
+      {!enabled && <p className="agent-off">The agent is switched off for this board.</p>}
       <form onSubmit={ask} className="agent-ask">
         <textarea
           placeholder="Ask the agent, e.g. “Split the big tasks in In progress and share them out evenly”"
@@ -72,16 +108,29 @@ export function AgentPanel({ boardId, userName }: { boardId: string; userName: s
           onChange={(e) => setRequest(e.target.value)}
           data-testid="agent-request"
         />
-        <button type="submit" disabled={busy || drafting || !request.trim()} data-testid="agent-ask">
+        <button type="submit" disabled={!enabled || busy || drafting || !request.trim()} data-testid="agent-ask">
           {drafting ? "Agent is working…" : "Ask agent"}
         </button>
       </form>
+      {connError && <p className="agent-error">{connError}</p>}
       {error && <p className="agent-error">{error}</p>}
-      <ul className="proposals">
-        {proposals.map((p) => (
-          <ProposalCard key={p.id} proposal={p} onDecide={decide} />
-        ))}
-      </ul>
+      <div className="agent-tabs">
+        <button className={tab === "proposals" ? "active" : ""} onClick={() => setTab("proposals")}>
+          Proposals
+        </button>
+        <button className={tab === "activity" ? "active" : ""} onClick={() => setTab("activity")} data-testid="activity-tab">
+          Activity log
+        </button>
+      </div>
+      {tab === "proposals" ? (
+        <ul className="proposals">
+          {proposals.map((p) => (
+            <ProposalCard key={p.id} proposal={p} onDecide={decide} />
+          ))}
+        </ul>
+      ) : (
+        <ActivityLog entries={audit} />
+      )}
     </aside>
   );
 }
@@ -102,6 +151,15 @@ function ProposalCard({
       <p className="proposal-request">“{p.request}”</p>
       {p.summary && <p className="proposal-summary">{p.summary}</p>}
       {p.error && <p className="agent-error">{p.error}</p>}
+      {p.violations?.length > 0 && (
+        <ul className="violations" data-testid="violations">
+          {p.violations.map((v, i) => (
+            <li key={i}>
+              <code>{v.rule}</code> {v.message}
+            </li>
+          ))}
+        </ul>
+      )}
       {p.preview.length > 0 && (
         <ul className="changes">
           {p.preview.map((c) => (
@@ -162,5 +220,36 @@ function ChangeRow({ change: c }: { change: PreviewChange }) {
         </table>
       )}
     </li>
+  );
+}
+
+const ACTION_LABEL: Record<string, string> = {
+  "proposal.requested": "asked the agent",
+  "proposal.pending": "proposed changes",
+  "proposal.no_changes": "proposed nothing",
+  "proposal.blocked": "blocked a proposal",
+  "proposal.approved": "approved a proposal",
+  "proposal.rejected": "rejected a proposal",
+  "proposal.applied": "applied a proposal",
+  "proposal.conflict": "refused a stale proposal",
+  "proposal.failed": "failed",
+  "proposal.stopped": "stopped the agent mid-run",
+  "agent.enabled": "switched the agent on",
+  "agent.disabled": "switched the agent off",
+};
+
+/** Read-only view of the append-only audit log. */
+function ActivityLog({ entries }: { entries: AuditEntry[] }) {
+  if (entries.length === 0) return <p className="proposal-who">Nothing yet.</p>;
+  return (
+    <ol className="activity" data-testid="activity">
+      {entries.map((e) => (
+        <li key={e.id} data-action={e.action}>
+          <time>{new Date(e.at).toLocaleTimeString()}</time> <strong>{e.actor}</strong>{" "}
+          {ACTION_LABEL[e.action] ?? e.action}
+          {e.details.stage ? <span className="proposal-who"> ({String(e.details.stage)})</span> : null}
+        </li>
+      ))}
+    </ol>
   );
 }

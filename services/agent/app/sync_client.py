@@ -13,9 +13,19 @@ class ApplyConflict(Exception):
         self.op_index = op_index
 
 
+class PolicyRejected(Exception):
+    """The sync server's own rule check refused the proposal."""
+
+    def __init__(self, violations: list[dict[str, Any]]):
+        super().__init__(f"{len(violations)} rule violations")
+        self.violations = violations
+
+
 class SyncClient(Protocol):
     def snapshot(self, board: str) -> dict[str, Any]: ...
-    def apply(self, board: str, proposal_id: str, ops: list[dict[str, Any]]) -> dict[str, str]: ...
+    def apply(
+        self, board: str, proposal_id: str, ops: list[dict[str, Any]], requested_by: str | None = None
+    ) -> dict[str, str]: ...
 
 
 class HttpSyncClient:
@@ -27,8 +37,15 @@ class HttpSyncClient:
         r.raise_for_status()
         return r.json()["board"]
 
-    def apply(self, board: str, proposal_id: str, ops: list[dict[str, Any]]) -> dict[str, str]:
-        r = self.http.post("/internal/apply", json={"board": board, "proposalId": proposal_id, "ops": ops})
+    def apply(
+        self, board: str, proposal_id: str, ops: list[dict[str, Any]], requested_by: str | None = None
+    ) -> dict[str, str]:
+        r = self.http.post(
+            "/internal/apply",
+            json={"board": board, "proposalId": proposal_id, "ops": ops, "requestedBy": requested_by},
+        )
+        if r.status_code == 422:
+            raise PolicyRejected(r.json().get("violations", []))
         if r.status_code == 409:
             body = r.json()
             raise ApplyConflict(body.get("error", "conflict"), body.get("opIndex"))

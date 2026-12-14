@@ -14,7 +14,9 @@ class FnPlanner:
     def __init__(self, fn):
         self.fn = fn
 
-    def plan(self, fork: BoardFork, request: str) -> PlanResult:
+    def plan(self, fork: BoardFork, request: str, guard=None) -> PlanResult:
+        if guard:
+            guard()
         return PlanResult(summary=self.fn(fork) or "done")
 
 
@@ -34,8 +36,8 @@ def test_drafts_a_pending_proposal_without_touching_the_board(sync) -> None:
     p = ask(c)
     assert p["status"] == "pending"
     assert p["planner"] == "demo"
-    assert len(p["ops"]) == 6  # 2 tasks in progress -> 4 parts + 2 archives
-    assert {x["kind"] for x in p["preview"]} == {"created", "archived"}
+    assert len(p["ops"]) == 4  # 2 tasks in progress -> 2 edits + 2 creates
+    assert {x["kind"] for x in p["preview"]} == {"created", "edited"}
     assert set(p["base_fingerprints"]) == {"t2", "t3"}
     assert sync.applied == []
 
@@ -102,20 +104,21 @@ def test_op_cap_applies_to_every_planner(sync) -> None:
             fork.create_task("c-todo", f"task {i}")
 
     p = ask(client(sync, FnPlanner(flood)))
-    assert p["status"] == "failed"
-    assert "30 changes" in p["error"] and "limit is 25" in p["error"]
-    assert p["ops"] == []
+    assert p["status"] == "blocked"
+    assert [v["rule"] for v in p["violations"]] == ["too_many_ops"]
+    assert "30 changes" in p["violations"][0]["message"]
+    assert sync.applied == []
 
 
 def test_demo_planner_stays_under_the_cap(sync) -> None:
     sync.board["tasks"] += [
         {"id": f"x{i}", "title": f"Extra {i}", "description": "", "columnId": "c-doing",
          "order": f"b{i}", "assignee": None, "archived": False}
-        for i in range(8)
-    ]  # 10 tasks in progress -> would need 30 changes
+        for i in range(11)
+    ]  # 13 tasks in progress -> would need 26 changes
     p = ask(client(sync))
     assert p["status"] == "pending"
-    assert len(p["ops"]) == 24  # 8 tasks x 3 changes
+    assert len(p["ops"]) == 24  # 12 tasks x 2 changes
     assert "Stopped at the limit of 25" in p["summary"]
 
 

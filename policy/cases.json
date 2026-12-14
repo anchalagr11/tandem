@@ -1,0 +1,502 @@
+{
+ "$comment": "Shared rule-checker cases. Both packages/board (TypeScript) and services/agent (Python) run every case, so the two checkers can't drift apart.",
+ "board": {
+  "columns": [
+   {
+    "id": "c-todo",
+    "title": "To do",
+    "order": "a0"
+   },
+   {
+    "id": "c-doing",
+    "title": "In progress",
+    "order": "a1"
+   }
+  ],
+  "tasks": [
+   {
+    "id": "t1",
+    "title": "One",
+    "description": "",
+    "columnId": "c-todo",
+    "order": "a0",
+    "assignee": "Sam",
+    "archived": false
+   },
+   {
+    "id": "t2",
+    "title": "Two",
+    "description": "",
+    "columnId": "c-todo",
+    "order": "a1",
+    "assignee": "Priya",
+    "archived": false
+   },
+   {
+    "id": "t3",
+    "title": "Three",
+    "description": "",
+    "columnId": "c-doing",
+    "order": "a0",
+    "assignee": null,
+    "archived": false
+   },
+   {
+    "id": "t4",
+    "title": "Four",
+    "description": "",
+    "columnId": "c-doing",
+    "order": "a1",
+    "assignee": null,
+    "archived": false
+   },
+   {
+    "id": "t5",
+    "title": "Five",
+    "description": "",
+    "columnId": "c-doing",
+    "order": "a2",
+    "assignee": null,
+    "archived": false
+   },
+   {
+    "id": "t6",
+    "title": "Six",
+    "description": "",
+    "columnId": "c-doing",
+    "order": "a3",
+    "assignee": null,
+    "archived": false
+   },
+   {
+    "id": "t7",
+    "title": "Seven",
+    "description": "",
+    "columnId": "c-doing",
+    "order": "a4",
+    "assignee": null,
+    "archived": false
+   },
+   {
+    "id": "t8",
+    "title": "Eight",
+    "description": "",
+    "columnId": "c-doing",
+    "order": "a5",
+    "assignee": null,
+    "archived": false
+   },
+   {
+    "id": "t9",
+    "title": "Old",
+    "description": "",
+    "columnId": "c-doing",
+    "order": "a6",
+    "assignee": null,
+    "archived": true
+   }
+  ]
+ },
+ "requestedBy": "Ana",
+ "cases": [
+  {
+   "name": "ok: ordinary proposal",
+   "ops": [
+    {
+     "type": "create_task",
+     "ref": "new-1",
+     "columnId": "c-todo",
+     "title": "Part 1",
+     "assignee": "Sam"
+    },
+    {
+     "type": "move_task",
+     "taskId": "t1",
+     "columnId": "c-doing",
+     "index": 0
+    },
+    {
+     "type": "edit_task",
+     "taskId": "t2",
+     "assignee": "Ana"
+    },
+    {
+     "type": "archive_task",
+     "taskId": "t3"
+    }
+   ],
+   "violations": []
+  },
+  {
+   "name": "ok: unassigning",
+   "ops": [
+    {
+     "type": "edit_task",
+     "taskId": "t1",
+     "assignee": null
+    }
+   ],
+   "violations": []
+  },
+  {
+   "name": "empty proposal",
+   "ops": [],
+   "violations": []
+  },
+  {
+   "name": "unknown action",
+   "ops": [
+    {
+     "type": "delete_column",
+     "columnId": "c-todo"
+    }
+   ],
+   "violations": [
+    "action_not_allowed"
+   ]
+  },
+  {
+   "name": "too many ops",
+   "ops": [
+    {
+     "type": "edit_task",
+     "taskId": "t1",
+     "title": "v0"
+    },
+    {
+     "type": "edit_task",
+     "taskId": "t1",
+     "title": "v1"
+    },
+    {
+     "type": "edit_task",
+     "taskId": "t1",
+     "title": "v2"
+    },
+    {
+     "type": "edit_task",
+     "taskId": "t1",
+     "title": "v3"
+    },
+    {
+     "type": "edit_task",
+     "taskId": "t1",
+     "title": "v4"
+    },
+    {
+     "type": "edit_task",
+     "taskId": "t1",
+     "title": "v5"
+    },
+    {
+     "type": "edit_task",
+     "taskId": "t1",
+     "title": "v6"
+    },
+    {
+     "type": "edit_task",
+     "taskId": "t1",
+     "title": "v7"
+    },
+    {
+     "type": "edit_task",
+     "taskId": "t1",
+     "title": "v8"
+    },
+    {
+     "type": "edit_task",
+     "taskId": "t1",
+     "title": "v9"
+    },
+    {
+     "type": "edit_task",
+     "taskId": "t1",
+     "title": "v10"
+    },
+    {
+     "type": "edit_task",
+     "taskId": "t1",
+     "title": "v11"
+    },
+    {
+     "type": "edit_task",
+     "taskId": "t1",
+     "title": "v12"
+    },
+    {
+     "type": "edit_task",
+     "taskId": "t1",
+     "title": "v13"
+    },
+    {
+     "type": "edit_task",
+     "taskId": "t1",
+     "title": "v14"
+    },
+    {
+     "type": "edit_task",
+     "taskId": "t1",
+     "title": "v15"
+    },
+    {
+     "type": "edit_task",
+     "taskId": "t1",
+     "title": "v16"
+    },
+    {
+     "type": "edit_task",
+     "taskId": "t1",
+     "title": "v17"
+    },
+    {
+     "type": "edit_task",
+     "taskId": "t1",
+     "title": "v18"
+    },
+    {
+     "type": "edit_task",
+     "taskId": "t1",
+     "title": "v19"
+    },
+    {
+     "type": "edit_task",
+     "taskId": "t1",
+     "title": "v20"
+    },
+    {
+     "type": "edit_task",
+     "taskId": "t1",
+     "title": "v21"
+    },
+    {
+     "type": "edit_task",
+     "taskId": "t1",
+     "title": "v22"
+    },
+    {
+     "type": "edit_task",
+     "taskId": "t1",
+     "title": "v23"
+    },
+    {
+     "type": "edit_task",
+     "taskId": "t1",
+     "title": "v24"
+    },
+    {
+     "type": "edit_task",
+     "taskId": "t1",
+     "title": "v25"
+    }
+   ],
+   "violations": [
+    "too_many_ops"
+   ]
+  },
+  {
+   "name": "bulk archive by count",
+   "ops": [
+    {
+     "type": "archive_task",
+     "taskId": "t1"
+    },
+    {
+     "type": "archive_task",
+     "taskId": "t2"
+    },
+    {
+     "type": "archive_task",
+     "taskId": "t3"
+    },
+    {
+     "type": "archive_task",
+     "taskId": "t4"
+    }
+   ],
+   "violations": [
+    "bulk_archive"
+   ]
+  },
+  {
+   "name": "bulk archive by share",
+   "ops": [
+    {
+     "type": "archive_task",
+     "taskId": "t1"
+    },
+    {
+     "type": "archive_task",
+     "taskId": "t2"
+    },
+    {
+     "type": "archive_task",
+     "taskId": "t3"
+    }
+   ],
+   "violations": [
+    "bulk_archive"
+   ],
+   "$note": "3 of 8 live tasks is over 25%"
+  },
+  {
+   "name": "archive same task twice counts once",
+   "ops": [
+    {
+     "type": "archive_task",
+     "taskId": "t1"
+    },
+    {
+     "type": "archive_task",
+     "taskId": "t1"
+    }
+   ],
+   "violations": []
+  },
+  {
+   "name": "empty title",
+   "ops": [
+    {
+     "type": "create_task",
+     "ref": "new-1",
+     "columnId": "c-todo",
+     "title": "   "
+    }
+   ],
+   "violations": [
+    "invalid_field"
+   ]
+  },
+  {
+   "name": "title too long",
+   "ops": [
+    {
+     "type": "create_task",
+     "ref": "new-1",
+     "columnId": "c-todo",
+     "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    }
+   ],
+   "violations": [
+    "invalid_field"
+   ]
+  },
+  {
+   "name": "description too long",
+   "ops": [
+    {
+     "type": "edit_task",
+     "taskId": "t1",
+     "description": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    }
+   ],
+   "violations": [
+    "invalid_field"
+   ]
+  },
+  {
+   "name": "invented assignee",
+   "ops": [
+    {
+     "type": "edit_task",
+     "taskId": "t1",
+     "assignee": "Mallory"
+    }
+   ],
+   "violations": [
+    "unknown_assignee"
+   ]
+  },
+  {
+   "name": "requester may be assigned",
+   "ops": [
+    {
+     "type": "create_task",
+     "ref": "new-1",
+     "columnId": "c-todo",
+     "title": "Mine",
+     "assignee": "Ana"
+    }
+   ],
+   "violations": []
+  },
+  {
+   "name": "unknown task",
+   "ops": [
+    {
+     "type": "move_task",
+     "taskId": "nope",
+     "columnId": "c-todo"
+    }
+   ],
+   "violations": [
+    "unknown_target"
+   ]
+  },
+  {
+   "name": "archived task is unknown",
+   "ops": [
+    {
+     "type": "edit_task",
+     "taskId": "t9",
+     "title": "Revive"
+    }
+   ],
+   "violations": [
+    "unknown_target"
+   ]
+  },
+  {
+   "name": "unknown column",
+   "ops": [
+    {
+     "type": "create_task",
+     "ref": "new-1",
+     "columnId": "c-nope",
+     "title": "x"
+    }
+   ],
+   "violations": [
+    "unknown_target"
+   ]
+  },
+  {
+   "name": "ref used before create",
+   "ops": [
+    {
+     "type": "edit_task",
+     "taskId": "new-1",
+     "title": "x"
+    },
+    {
+     "type": "create_task",
+     "ref": "new-1",
+     "columnId": "c-todo",
+     "title": "y"
+    }
+   ],
+   "violations": [
+    "unknown_target"
+   ]
+  },
+  {
+   "name": "duplicate ref",
+   "ops": [
+    {
+     "type": "create_task",
+     "ref": "new-1",
+     "columnId": "c-todo",
+     "title": "a"
+    },
+    {
+     "type": "create_task",
+     "ref": "new-1",
+     "columnId": "c-todo",
+     "title": "b"
+    }
+   ],
+   "violations": [
+    "unknown_target"
+   ]
+  }
+ ]
+}

@@ -13,31 +13,41 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass
-from typing import Any, Protocol
+from dataclasses import dataclass, field
+from typing import Any, Callable, Protocol
 
 from .fork import BoardFork, OpError
 from .tools import TOOLS, TooManyOps, run_tool
 
 log = logging.getLogger(__name__)
 
+# Defaults; the service passes the values from policy/agent-policy.json.
 MAX_STEPS = 12
 MAX_OPS = 25  # changes per proposal, for every planner
+MAX_TOKENS_PER_RUN = 200_000
+
+Guard = Callable[[], None]
+"""Called before every model call. Raises PlannerStopped to halt the run (e.g. the board's off switch)."""
 
 
 @dataclass
 class PlanResult:
     summary: str
+    usage: dict[str, int] = field(default_factory=dict)
 
 
 class PlannerError(RuntimeError):
     pass
 
 
+class PlannerStopped(PlannerError):
+    """The run was halted from outside, e.g. the agent was switched off for the board."""
+
+
 class Planner(Protocol):
     name: str
 
-    def plan(self, fork: BoardFork, request: str) -> PlanResult: ...
+    def plan(self, fork: BoardFork, request: str, guard: Guard | None = None) -> PlanResult: ...
 
 
 SYSTEM_PROMPT = """You help a team manage a shared kanban board by proposing changes to it.
@@ -55,7 +65,12 @@ class ClaudePlanner:
     name = "claude"
 
     def __init__(
-        self, model: str = "claude-opus-5-5", max_steps: int = MAX_STEPS, max_ops: int = MAX_OPS, client: Any = None
+        self,
+        model: str = "claude-opus-5-5",
+        max_steps: int = MAX_STEPS,
+        max_ops: int = MAX_OPS,
+        max_tokens_per_run: int = MAX_TOKENS_PER_RUN,
+        client: Any = None,
     ):
         import anthropic
 
@@ -63,10 +78,15 @@ class ClaudePlanner:
         self.model = model
         self.max_steps = max_steps
         self.max_ops = max_ops
+        self.max_tokens_per_run = max_tokens_per_run
 
-    def plan(self, fork: BoardFork, request: str) -> PlanResult:
+    def plan(self, fork: BoardFork, request: str, guard: Guard | None = None) -> PlanResult:
         messages: list[dict[str, Any]] = [{"role": "user", "content": request}]
+        usage = {"input_tokens": 0, "output_tokens": 0, "steps": 0}
         for _ in range(self.max_steps):
+            if guard:
+                guard()
+            usage["steps"] += 1
             response = self.client.beta.messages.create(
                 model=self.model,
                 max_tokens=16000,
@@ -78,6 +98,12 @@ class ClaudePlanner:
                 betas=["server-side-fallback-2026-07-01"],
                 fallbacks="default",
             )
+            # Cost limit, enforced in code: every token the run reads or writes counts.
+            u = getattr(response, "usage", None)
+            usage["input_tokens"] += getattr(u, "input_tokens", 0) or 0
+            usage["output_tokens"] += getattr(u, "output_tokens", 0) or 0
+            if usage["input_tokens"] + usage["output_tokens"] > self.max_tokens_per_run:
+                raise PlannerError(f"The agent used more than its budget of {self.max_tokens_per_run:,} tokens.")
             if response.stop_reason == "refusal":
                 raise PlannerError("The model declined this request.")
             if response.stop_reason == "max_tokens":
@@ -87,7 +113,7 @@ class ClaudePlanner:
             tool_uses = [b for b in response.content if b.type == "tool_use"]
             if response.stop_reason != "tool_use" or not tool_uses:
                 text = " ".join(b.text for b in response.content if b.type == "text").strip()
-                return PlanResult(summary=text or "Proposed changes.")
+                return PlanResult(summary=text or "Proposed changes.", usage=usage)
 
             results = []
             for block in tool_uses:
@@ -106,36 +132,49 @@ class ClaudePlanner:
 
 
 class DemoPlanner:
+    """Splits each task in "In progress" in two: the task itself becomes part 1
+    and a new part 2 is added right below it. The parts are shared out
+    round-robin among people already on the board. Nothing is archived."""
+
     name = "demo"
 
     def __init__(self, max_ops: int = MAX_OPS):
         self.max_ops = max_ops
 
-    def plan(self, fork: BoardFork, request: str) -> PlanResult:
+    def plan(self, fork: BoardFork, request: str, guard: Guard | None = None) -> PlanResult:
+        if guard:
+            guard()
         board = fork.view()
         doing = next((c for c in board["columns"] if c["title"].lower() == "in progress"), None)
         if doing is None or not doing["tasks"]:
             return PlanResult(summary="There are no tasks in In progress to split.")
         people = sorted({t["assignee"] for c in board["columns"] for t in c["tasks"] if t["assignee"]}) or [None]
         n = split = 0
-        # Same tools and limits as the real agent: each task needs 3 changes,
-        # and a task is only split if all 3 fit under the cap.
+        # Same tools and limits as the real agent: each split takes 2 changes,
+        # and a task is only split if both fit under the cap.
         for task in doing["tasks"]:
-            if len(fork.ops) + 3 > self.max_ops:
+            if len(fork.ops) + 2 > self.max_ops:
                 break
-            for part in (1, 2):
-                args = {"column_id": doing["id"], "title": f"{task['title']} (part {part})",
-                        "description": f"Split from: {task['title']}"}
-                if people[n % len(people)]:
-                    args["assignee"] = people[n % len(people)]
-                run_tool(fork, "create_task", args, self.max_ops)
-                n += 1
-            run_tool(fork, "archive_task", {"task_id": task["id"]}, self.max_ops)
+            first, second = people[n % len(people)], people[(n + 1) % len(people)]
+            edit = {"task_id": task["id"], "title": f"{task['title']} (part 1)"}
+            if first:
+                edit["assignee"] = first
+            run_tool(fork, "edit_task", edit, self.max_ops)
+            create = {
+                "column_id": doing["id"],
+                "title": f"{task['title']} (part 2)",
+                "description": f"Split from: {task['title']}",
+                "index": fork.order[doing["id"]].index(task["id"]) + 1,
+            }
+            if second:
+                create["assignee"] = second
+            run_tool(fork, "create_task", create, self.max_ops)
+            n += 2
             split += 1
         summary = f"Split {split} tasks in In progress into {n} parts, shared across {len(people)} people."
         if split < len(doing["tasks"]):
             summary += f" Stopped at the limit of {self.max_ops} changes; {len(doing['tasks']) - split} left as they were."
-        return PlanResult(summary=summary)
+        return PlanResult(summary=summary, usage={"steps": 1})
 
 
 class ScriptedPlanner:
@@ -148,7 +187,7 @@ class ScriptedPlanner:
         self.summary = summary
         self.max_ops = max_ops
 
-    def plan(self, fork: BoardFork, request: str) -> PlanResult:
+    def plan(self, fork: BoardFork, request: str, guard: Guard | None = None) -> PlanResult:
         for name, args in self.calls:
             run_tool(fork, name, args, self.max_ops)
         return PlanResult(summary=self.summary)
