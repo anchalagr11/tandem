@@ -23,6 +23,14 @@ export default defineConfig({
       reuseExistingServer: false,
     },
     {
+      // Agent service with the deterministic demo planner and in-memory store.
+      command: `${process.env.AGENT_PYTHON ?? "python"} -m uvicorn app.main:app_from_env --factory --port 8000`,
+      cwd: "services/agent",
+      env: { AGENT_PLANNER: "demo", DATABASE_URL: "" },
+      url: "http://localhost:8000/health",
+      reuseExistingServer: false,
+    },
+    {
       command: "npm run dev -w @tandem/web -- --strictPort",
       port: 5173,
       reuseExistingServer: !process.env.CI,

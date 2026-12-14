@@ -11,6 +11,7 @@ import {
 } from "@tandem/board";
 import type * as Y from "yjs";
 import { useBoard, type BoardConnection } from "./useBoard.ts";
+import { AgentPanel } from "./AgentPanel.tsx";
 import { boardIdFromUrl, getName, setName } from "./session.ts";
 
 export function App() {
@@ -55,21 +56,24 @@ function Board({ boardId, userName }: { boardId: string; userName: string }) {
   return (
     <div className="app">
       <Header conn={conn} boardId={boardId} />
-      {board.columns.length === 0 ? (
-        <EmptyState status={conn.status} offline={conn.offline} />
-      ) : (
-        <main className="columns">
-          {board.columns.map((col) => (
-            <ColumnView
-              key={col.id}
-              doc={doc}
-              column={col}
-              tasks={board.tasks.filter((t) => t.columnId === col.id && !t.archived)}
-              origin={origin}
-            />
-          ))}
-        </main>
-      )}
+      <div className="workspace">
+        {board.columns.length === 0 ? (
+          <EmptyState status={conn.status} offline={conn.offline} />
+        ) : (
+          <main className="columns">
+            {board.columns.map((col) => (
+              <ColumnView
+                key={col.id}
+                doc={doc}
+                column={col}
+                tasks={board.tasks.filter((t) => t.columnId === col.id && !t.archived)}
+                origin={origin}
+              />
+            ))}
+          </main>
+        )}
+        <AgentPanel boardId={boardId} userName={userName} />
+      </div>
     </div>
   );
 }
