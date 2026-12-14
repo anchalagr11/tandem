@@ -9,7 +9,7 @@ const shared = JSON.parse(readFileSync(new URL("cases.json", root), "utf8"));
 describe("checkProposal (shared cases)", () => {
   for (const c of shared.cases) {
     it(c.name, () => {
-      const rules = [...new Set(checkProposal(shared.board, c.ops, policy, shared.requestedBy).map((v) => v.rule))];
+      const rules = [...new Set(checkProposal(c.board ?? shared.board, c.ops, policy, shared.requestedBy).map((v) => v.rule))];
       expect(rules.sort()).toEqual([...c.violations].sort());
     });
   }

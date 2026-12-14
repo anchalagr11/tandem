@@ -37,7 +37,7 @@ The limits live in [`policy/agent-policy.json`](policy/agent-policy.json) and ar
 |---|---|
 | Allowed actions | create, move, edit, archive tasks (nothing else exists) |
 | Changes per proposal | 25 |
-| Archives per proposal | at most 3, and at most 25% of the board's tasks |
+| Archives per proposal | at most 3, and at most 25% of the board's tasks once a proposal archives 2 or more (a single archive is always allowed, so small boards aren't locked) |
 | Title / description length | 200 / 5000 characters, titles not empty |
 | Assignees | must already be on the board, or be the person who asked |
 | Agent steps per run | 12 |

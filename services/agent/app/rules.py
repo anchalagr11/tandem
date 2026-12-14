@@ -23,6 +23,10 @@ class Policy:
     max_ops_per_proposal: int
     max_archives_per_proposal: int
     max_archive_share: float
+    # The share rule applies once a proposal archives this many tasks. On a board
+    # of 4 or fewer tasks one archive is already over 25%, so without this floor
+    # the agent could never archive anything on a small board.
+    archive_share_applies_from: int
     max_title_length: int
     max_description_length: int
     assignees_must_be_known: bool
@@ -38,6 +42,7 @@ class Policy:
             max_ops_per_proposal=raw["maxOpsPerProposal"],
             max_archives_per_proposal=raw["maxArchivesPerProposal"],
             max_archive_share=raw["maxArchiveShare"],
+            archive_share_applies_from=raw["archiveShareAppliesFrom"],
             max_title_length=raw["maxTitleLength"],
             max_description_length=raw["maxDescriptionLength"],
             assignees_must_be_known=raw["assigneesMustBeKnown"],
@@ -119,7 +124,9 @@ def check_proposal(
                 archived.add(op["taskId"])
 
     share = len(archived) / len(live) if live else 0
-    if len(archived) > policy.max_archives_per_proposal or (len(archived) > 1 and share > policy.max_archive_share):
+    if len(archived) > policy.max_archives_per_proposal or (
+        len(archived) >= policy.archive_share_applies_from and share > policy.max_archive_share
+    ):
         add(
             "bulk_archive",
             f"Archives {len(archived)} of {len(live)} tasks; at most {policy.max_archives_per_proposal} "

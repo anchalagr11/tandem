@@ -1,5 +1,5 @@
 {
- "$comment": "Shared rule-checker cases. Both packages/board (TypeScript) and services/agent (Python) run every case, so the two checkers can't drift apart.",
+ "$comment": "Shared rule-checker cases. Both packages/board (TypeScript) and services/agent (Python) run every case, so the two checkers can't drift apart. A case may carry its own \"board\"; otherwise the shared board is used.",
  "board": {
   "columns": [
    {
@@ -496,6 +496,90 @@
    ],
    "violations": [
     "unknown_target"
+   ]
+  },
+  {
+   "name": "single archive is exempt from the share rule (archiveShareAppliesFrom: 2)",
+   "board": {
+    "columns": [
+     {
+      "id": "c-todo",
+      "title": "To do",
+      "order": "a0"
+     }
+    ],
+    "tasks": [
+     {
+      "id": "only",
+      "title": "Only task",
+      "description": "",
+      "columnId": "c-todo",
+      "order": "a0",
+      "assignee": null,
+      "archived": false
+     }
+    ]
+   },
+   "ops": [
+    {
+     "type": "archive_task",
+     "taskId": "only"
+    }
+   ],
+   "violations": []
+  },
+  {
+   "name": "two archives on a small board hit the share rule",
+   "board": {
+    "columns": [
+     {
+      "id": "c-todo",
+      "title": "To do",
+      "order": "a0"
+     }
+    ],
+    "tasks": [
+     {
+      "id": "a",
+      "title": "A",
+      "description": "",
+      "columnId": "c-todo",
+      "order": "a0",
+      "assignee": null,
+      "archived": false
+     },
+     {
+      "id": "b",
+      "title": "B",
+      "description": "",
+      "columnId": "c-todo",
+      "order": "a1",
+      "assignee": null,
+      "archived": false
+     },
+     {
+      "id": "c",
+      "title": "C",
+      "description": "",
+      "columnId": "c-todo",
+      "order": "a2",
+      "assignee": null,
+      "archived": false
+     }
+    ]
+   },
+   "ops": [
+    {
+     "type": "archive_task",
+     "taskId": "a"
+    },
+    {
+     "type": "archive_task",
+     "taskId": "b"
+    }
+   ],
+   "violations": [
+    "bulk_archive"
    ]
   }
  ]

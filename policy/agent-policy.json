@@ -1,9 +1,15 @@
 {
   "$comment": "Hard limits on what an agent proposal may do. Read by the agent service (rule checker) and the sync server (re-check before apply). Enforced in code, never by the prompt.",
-  "allowedActions": ["create_task", "move_task", "edit_task", "archive_task"],
+  "allowedActions": [
+    "create_task",
+    "move_task",
+    "edit_task",
+    "archive_task"
+  ],
   "maxOpsPerProposal": 25,
   "maxArchivesPerProposal": 3,
   "maxArchiveShare": 0.25,
+  "archiveShareAppliesFrom": 2,
   "maxTitleLength": 200,
   "maxDescriptionLength": 5000,
   "assigneesMustBeKnown": true,

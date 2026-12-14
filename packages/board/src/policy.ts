@@ -13,8 +13,14 @@ export interface AgentPolicy {
   allowedActions: string[];
   maxOpsPerProposal: number;
   maxArchivesPerProposal: number;
-  /** Archives may not exceed this share of the board's live tasks. */
+  /** Archives may not exceed this share of the board's live tasks... */
   maxArchiveShare: number;
+  /**
+   * ...once a proposal archives at least this many tasks. On a board of 4 or
+   * fewer tasks a single archive is already over 25%, so without this floor
+   * the agent could never archive anything on a small board.
+   */
+  archiveShareAppliesFrom: number;
   maxTitleLength: number;
   maxDescriptionLength: number;
   /** Assignees must already be assigned somewhere on the board, or be the requester. */
@@ -116,7 +122,7 @@ export function checkProposal(
   });
 
   const share = live.length ? archived.size / live.length : 0;
-  if (archived.size > policy.maxArchivesPerProposal || (archived.size > 1 && share > policy.maxArchiveShare)) {
+  if (archived.size > policy.maxArchivesPerProposal || (archived.size >= policy.archiveShareAppliesFrom && share > policy.maxArchiveShare)) {
     add(
       "bulk_archive",
       `Archives ${archived.size} of ${live.length} tasks; at most ${policy.maxArchivesPerProposal} and ${Math.round(
