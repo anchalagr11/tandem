@@ -1,0 +1,19 @@
+{
+  "name": "@tandem/loadtest",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "loadtest": "node --import tsx src/run.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@hocuspocus/provider": "^4.10.0",
+    "@tandem/board": "0.1.0",
+    "yjs": "^13.6.33"
+  },
+  "devDependencies": {
+    "@types/node": "^22",
+    "tsx": "^4.23.16"
+  }
+}

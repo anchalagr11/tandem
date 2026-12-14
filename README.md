@@ -4,7 +4,7 @@ A shared, offline-friendly task board where AI agents work alongside people, but
 
 The agent never edits the live board. It works on a copy, submits a proposal with a before/after preview, a rule checker written in plain code vets it, a person approves it, and it is re-checked if the board changed in the meantime. Every agent change can be undone without touching what people did.
 
-> **Status: week 7.** The shared board works live and offline. An agent can be asked for help; it works on a private copy of the board, a rule checker written in plain code vets every proposal twice, and changes reach the board only when a person approves them. If the board changed while a proposal waited, it is rebuilt on the current board and needs a fresh approval. Applied proposals can be undone without overwriting people's later edits. Messages to outside channels go through an outbox with retries and a holding queue. Every step is in an append-only audit log. The load test (week 8) comes next.
+> **Status: week 8.** The shared board works live and offline. An agent can be asked for help; it works on a private copy of the board, a rule checker written in plain code vets every proposal twice, and changes reach the board only when a person approves them. If the board changed while a proposal waited, it is rebuilt on the current board and needs a fresh approval. Applied proposals can be undone without overwriting people's later edits. Messages to outside channels go through an outbox with retries and a holding queue. Every step is in an append-only audit log. A load test of 50 people reconnecting at once found and fixed the main bottleneck ([results](docs/load-test.md)). Write-ups (weeks 9-10) come next.
 
 ## Layout
 
@@ -14,6 +14,7 @@ The agent never edits the live board. It works on a copy, submits a proposal wit
 | `apps/sync` | Hocuspocus sync server, persists boards to Postgres |
 | `apps/web` | React board UI with an IndexedDB offline copy, presence, and the disconnect button |
 | `services/agent` | FastAPI agent service: forks the board, runs the agent, stores proposals |
+| `apps/loadtest` | Reconnect-storm load test: 50 clients go offline, edit, and reconnect together ([results](docs/load-test.md)) |
 | `e2e` | Playwright tests: two browsers, offline edits, convergence, agent approval, stale proposals, undo, outbox |
 
 ## Board model
@@ -108,6 +109,14 @@ Set `DATABASE_URL` for the agent service too if you want proposals kept in Postg
 Without `DATABASE_URL` the sync server keeps boards in memory, which is fine for quick hacking. New boards start with a few example tasks; set `STARTER_TASKS=off` for empty ones.
 
 Open the board in two browser profiles, press **Disconnect** in one, edit in both, then **Reconnect**.
+
+## Load test
+
+50 clients go offline together, each makes a big batch of edits, and all reconnect at the same moment. **Everyone has every edit 1.3 s later (was 7.1 s), and presence stalls for 0.4 s (was 6.9 s).** The bottleneck was the browser replaying every offline keystroke as a separate message on reconnect. [Full write-up and numbers](docs/load-test.md).
+
+```sh
+DATABASE_URL=postgres://... npm run loadtest -w @tandem/loadtest -- --label mine
+```
 
 ## Tests
 

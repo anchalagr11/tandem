@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "fractional-indexing": "^4.0.0",
+    "lib0": "^0.2.121",
     "yjs": "^13.6.33"
   },
   "devDependencies": {
