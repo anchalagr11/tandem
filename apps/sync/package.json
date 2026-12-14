@@ -1,0 +1,23 @@
+{
+  "name": "@tandem/sync",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "tsx src/index.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@hocuspocus/extension-database": "^4.10.0",
+    "@hocuspocus/server": "^4.10.0",
+    "pg": "^8.23.1",
+    "yjs": "^13.6.33",
+    "@tandem/board": "0.1.0"
+  },
+  "devDependencies": {
+    "@types/pg": "*",
+    "@types/node": "^22",
+    "tsx": "^4.23.16"
+  }
+}

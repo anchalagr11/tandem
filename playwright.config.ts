@@ -1,0 +1,29 @@
+import { defineConfig, devices } from "@playwright/test";
+
+// Set PW_CHROME_PATH to use an already installed Chrome instead of
+// `npx playwright install chromium` (handy on locked-down machines).
+const executablePath = process.env.PW_CHROME_PATH;
+
+export default defineConfig({
+  testDir: "e2e",
+  timeout: 30_000,
+  fullyParallel: false,
+  reporter: process.env.CI ? "github" : "list",
+  use: {
+    baseURL: "http://localhost:5173",
+    ...devices["Desktop Chrome"],
+    launchOptions: executablePath ? { executablePath } : {},
+  },
+  webServer: [
+    {
+      command: "npm run start -w @tandem/sync",
+      port: 1234,
+      reuseExistingServer: !process.env.CI,
+    },
+    {
+      command: "npm run dev -w @tandem/web -- --strictPort",
+      port: 5173,
+      reuseExistingServer: !process.env.CI,
+    },
+  ],
+});
