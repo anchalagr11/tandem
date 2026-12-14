@@ -6,30 +6,33 @@
     "title": "Plan launch",
     "description": "",
     "columnId": "c1",
+    "order": "a0",
     "assignee": null,
     "archived": false
    },
-   "fingerprint": "a35c65f4d5ce1f31"
+   "fingerprint": "6c14ec6c2b4f9b12"
   },
   {
    "task": {
     "title": "Fix \"login\" bug",
     "description": "line 1\nline 2\ttab \\ slash",
     "columnId": "c2",
+    "order": "a1V",
     "assignee": "Priya",
     "archived": false
    },
-   "fingerprint": "b37a27ff9d71c638"
+   "fingerprint": "bc661c26674b2d53"
   },
   {
    "task": {
     "title": "Café ☕ – naïve façade 日本語",
     "description": "emoji 🎉 and   separator",
     "columnId": "c3",
+    "order": "Zz",
     "assignee": "José",
     "archived": true
    },
-   "fingerprint": "17911956e6f94a24"
+   "fingerprint": "a8d4dffce009b138"
   }
  ]
 }

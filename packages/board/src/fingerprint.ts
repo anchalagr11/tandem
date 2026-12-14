@@ -10,7 +10,9 @@ import type { Task } from "./schema.ts";
  * sha256 over a compact JSON array of the fields in a fixed order, first 16
  * hex chars. policy/fingerprints.json pins examples both sides test against.
  */
-export const FINGERPRINT_FIELDS = ["title", "description", "columnId", "assignee", "archived"] as const;
+// order is included so that reordering a task within its column also makes
+// a waiting proposal stale.
+export const FINGERPRINT_FIELDS = ["title", "description", "columnId", "order", "assignee", "archived"] as const;
 
 export function fingerprint(task: Pick<Task, (typeof FINGERPRINT_FIELDS)[number]>): string {
   const values = FINGERPRINT_FIELDS.map((k) => task[k] ?? null);

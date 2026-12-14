@@ -325,3 +325,65 @@ def test_store_transition_is_compare_and_set(store) -> None:
     got = store.transition(p["id"], "pending", status="applying", revision=2, stale_changes=[{"taskId": "t1"}])
     assert got["status"] == "applying" and got["revision"] == 2 and got["stale_changes"] == [{"taskId": "t1"}]
     assert p["id"] in [r["id"] for r in store.by_status("applying")]
+
+
+# ---- review fixes -------------------------------------------------------------
+
+
+def test_reordering_a_task_within_its_column_makes_the_proposal_stale(sync) -> None:
+    _, _, c = setup(sync)
+    p = ask(c)
+    sync.task("t3")["order"] = "Zz"  # a person drags "Fix login bug" to the top of In progress
+    body = approve(c, p)
+    assert body["status"] == "pending" and body["revision"] == 2
+    assert body["stale_changes"] == [{"taskId": "t3", "title": "Fix login bug", "fields": ["position"]}]
+    assert sync.applied == []
+
+
+def test_interrupted_undo_that_never_reached_the_board_goes_back_to_applied(sync) -> None:
+    store, app, c = setup(sync, recover_after=0)
+    p = approve(c, ask(c))
+    # The service stops right after marking the undo as started.
+    store.transition(p["id"], "applied", status="undoing", undone_by="Ana", undone_at=later(-1))
+    app.state.recover()
+    got = c.get(f"/proposals/{p['id']}").json()
+    assert got["status"] == "applied" and got["undone_by"] is None
+    assert "proposal.undo_interrupted" in actions(c)
+    # And undo works normally afterwards.
+    assert c.post(f"/proposals/{p['id']}/undo", json={"by": "Ana"}).json()["proposal"]["status"] == "undone"
+
+
+def test_interrupted_undo_that_did_reach_the_board_is_recorded_as_undone(sync) -> None:
+    store, app, c = setup(sync, recover_after=0)
+    p = approve(c, ask(c, "split and announce"))
+    store.transition(p["id"], "applied", status="undoing", undone_by="Ana", undone_at=later(-1))
+    sync.undo("b1", p["id"])  # the board was undone, but the service never recorded it
+    app.state.recover()
+    got = c.get(f"/proposals/{p['id']}").json()
+    assert got["status"] == "undone" and got["undone_by"] == "Ana"
+    assert got["actions"][0]["status"] == "cancelled"
+
+
+def test_a_claimed_message_is_not_sent_once_its_proposal_is_undone(sync) -> None:
+    sender = FakeSender()
+    store, app, c = setup(sync, sender)
+    p = approve(c, ask(c, "split and announce"))
+    [item] = store.outbox_claim(later(1))  # the worker has claimed it...
+    c.post(f"/proposals/{p['id']}/undo", json={"by": "Ana"})  # ...then someone undoes
+    app.state.outbox._attempt(item, later(1))  # ...then the worker gets to it
+    assert sender.calls == []
+    assert store.outbox_get(item["id"])["status"] == "cancelled"
+    assert "outbox.cancelled" in actions(c)
+
+
+def test_messages_wait_while_their_proposal_is_applying_or_undoing(sync) -> None:
+    sender = FakeSender()
+    store, app, c = setup(sync, sender)
+    p = approve(c, ask(c, "split and announce"))
+    store.transition(p["id"], "applied", status="undoing", undone_by="Ana", undone_at=later(0))
+    assert app.state.outbox.run_once() == 1
+    item = store.outbox_for_proposals([p["id"]])[p["id"]][0]
+    assert sender.calls == [] and item["status"] == "pending" and item["attempts"] == 0
+    store.transition(p["id"], "undoing", status="applied")  # the undo failed: the message still goes
+    assert app.state.outbox.run_once(later(5)) == 1
+    assert len(sender.calls) == 1

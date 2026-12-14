@@ -105,6 +105,21 @@ class OutboxWorker:
         return len(items)
 
     def _attempt(self, item: dict[str, Any], now: datetime) -> None:
+        # A message belongs to an applied proposal. Check right before sending,
+        # so an undo that started after this item was claimed still stops it.
+        proposal = self.store.get(item["proposal_id"])
+        status = proposal["status"] if proposal else None
+        # Queued just before the proposal is marked applied, or an undo is
+        # running: wait for that to settle. Not counted as an attempt.
+        if status in ("applying", "undoing"):
+            self.store.outbox_update(item["id"], status="pending",
+                                     next_attempt_at=now + timedelta(seconds=self.base_delay))
+            return
+        if status != "applied":
+            self.store.outbox_update(item["id"], status="cancelled")
+            self.store.audit(item["board"], "outbox", "outbox.cancelled", item["proposal_id"],
+                             item=item["id"], reason=f"proposal is {status}")
+            return
         attempts = item["attempts"] + 1
         url = self.targets.get(item["target"])
         error: str | None = None

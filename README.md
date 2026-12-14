@@ -31,7 +31,7 @@ Every mutation takes an `origin` (`user:<name>`, later `agent:<proposalId>`) so 
 
 ### When the board changed meanwhile (stale proposals)
 
-Every proposal carries a fingerprint of each task it touches, as the agent saw it (sha256 of the title, description, column, assignee and archived flag; [TypeScript](packages/board/src/fingerprint.ts) and [Python](services/agent/app/fork.py) agree byte for byte, pinned by [`policy/fingerprints.json`](policy/fingerprints.json)). The sync server compares them with the live board before applying. If any differ, nothing is applied, and the agent service:
+Every proposal carries a fingerprint of each task it touches, as the agent saw it (sha256 of the title, description, column, position in the column, assignee and archived flag; [TypeScript](packages/board/src/fingerprint.ts) and [Python](services/agent/app/fork.py) agree byte for byte, pinned by [`policy/fingerprints.json`](policy/fingerprints.json)). The sync server compares them with the live board before applying. If any differ, nothing is applied, and the agent service:
 
 - replays the proposal's ops on the current board, rebuilds the preview, runs the rule checker again, and sends it back as **waiting for approval** with a note saying which tasks changed and how ("“Launch plan v2”: title changed"). The person approves it again (or not);
 - or, if the ops no longer make sense (a task was archived or deleted), marks it **cancelled** and says why. Nothing was applied.

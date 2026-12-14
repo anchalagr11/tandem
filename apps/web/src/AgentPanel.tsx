@@ -296,7 +296,7 @@ function ProposalCard({
         />
       )}
       {p.decided_by && p.status !== "pending" && <p className="proposal-who">Decided by {p.decided_by}</p>}
-      {p.undone_by && <p className="proposal-who">Undone by {p.undone_by}</p>}
+      {p.status === "undone" && p.undone_by && <p className="proposal-who">Undone by {p.undone_by}</p>}
     </li>
   );
 }
@@ -527,6 +527,8 @@ const ACTION_LABEL: Record<string, string> = {
   "proposal.cancelled": "cancelled a proposal that no longer fits",
   "proposal.unconfirmed": "couldn't confirm a proposal yet",
   "proposal.undone": "undid a proposal",
+  "proposal.undo_interrupted": "found an interrupted undo; nothing was undone",
+  "outbox.cancelled": "cancelled a message after undo",
   "outbox.sent": "sent a message",
   "outbox.dead": "moved a message to the holding queue",
   "outbox.retried": "retried a held message",

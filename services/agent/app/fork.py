@@ -19,7 +19,9 @@ Board = dict[str, Any]
 EDITABLE_FIELDS = ("title", "description", "assignee")
 
 
-FINGERPRINT_FIELDS = ("title", "description", "columnId", "assignee", "archived")
+# order is included so that reordering a task within its column also makes a
+# waiting proposal stale.
+FINGERPRINT_FIELDS = ("title", "description", "columnId", "order", "assignee", "archived")
 
 
 def fingerprint(task: Task) -> str:

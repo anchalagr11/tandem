@@ -300,17 +300,43 @@ def create_app(
                 fields.append("column")
             if now["archived"]:
                 fields.append("archived")
+            if not fields:  # same column, same text: it was moved within its column
+                fields.append("position")
             notes.append({"taskId": tid, "title": now["title"], "fields": fields})
         return notes
 
     def recover() -> None:
-        """Finish half-done work: proposals approved but never confirmed applied."""
+        """Finish half-done work: proposals approved but never confirmed
+        applied, and undos interrupted before they were recorded."""
         cutoff = _now() - timedelta(seconds=recover_after)
         for proposal in store.by_status("applying"):
             decided = proposal.get("decided_at")
             if decided is None or decided <= cutoff:
                 log.info("recovering half-finished proposal %s", proposal["id"])
                 apply_approved(proposal)
+        for proposal in store.by_status("undoing"):
+            started = proposal.get("undone_at")
+            if started is None or started <= cutoff:
+                recover_undo(proposal)
+
+    def recover_undo(proposal: dict[str, Any]) -> None:
+        """An undo stopped midway. The board server knows whether it happened:
+        it refuses a second undo of the same proposal."""
+        pid, board = proposal["id"], proposal["board"]
+        try:
+            sync.undo(board, pid, dry_run=True)
+        except UndoRefused as exc:
+            if exc.status == 409 and store.transition(pid, "undoing", status="undone"):
+                cancelled = store.outbox_cancel(pid)
+                store.audit(board, proposal.get("undone_by") or "system", "proposal.undone", pid,
+                            recovered=True, cancelled_actions=cancelled)
+            return
+        except Exception:
+            log.exception("checking interrupted undo of %s", pid)
+            return  # try again on the next sweep
+        # The board was never undone: the proposal is applied, and undo can be tried again.
+        if store.transition(pid, "undoing", status="applied", undone_by=None, undone_at=None):
+            store.audit(board, "system", "proposal.undo_interrupted", pid)
 
     worker.on_tick = recover
     app.state.recover = recover
@@ -351,7 +377,9 @@ def create_app(
     def undo(proposal_id: str, body: UndoRequest) -> dict[str, Any]:
         proposal = applied(proposal_id)
         board = proposal["board"]
-        if not store.transition(proposal_id, "applied", status="undoing"):
+        # undone_by/undone_at are set when undo starts, so an interrupted undo
+        # can be found and finished by the recovery sweep.
+        if not store.transition(proposal_id, "applied", status="undoing", undone_by=body.by, undone_at=_now()):
             raise HTTPException(409, "Someone else is undoing this proposal.")
         try:
             result = sync.undo(board, proposal_id, decisions=body.decisions)
@@ -359,15 +387,15 @@ def create_app(
             if exc.status == 409:  # the board says it was already undone: record that
                 result = {"reverted": [], "kept": []}
             else:
-                store.transition(proposal_id, "undoing", status="applied")
+                store.transition(proposal_id, "undoing", status="applied", undone_by=None, undone_at=None)
                 raise HTTPException(409, str(exc)) from None
         except Exception as exc:
             # Unknown outcome. Back to applied; if the undo did land, the next
             # attempt hears "already undone" and records it.
-            store.transition(proposal_id, "undoing", status="applied")
+            store.transition(proposal_id, "undoing", status="applied", undone_by=None, undone_at=None)
             log.exception("undo of %s failed", proposal_id)
             raise HTTPException(502, f"Could not reach the board server: {exc}") from None
-        store.transition(proposal_id, "undoing", status="undone", undone_by=body.by, undone_at=_now())
+        store.transition(proposal_id, "undoing", status="undone", undone_at=_now())
         cancelled = store.outbox_cancel(proposal_id)
         store.audit(board, body.by, "proposal.undone", proposal_id,
                     reverted=len(result["reverted"]), kept=len(result["kept"]),
