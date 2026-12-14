@@ -17,19 +17,20 @@
  *
  *   npm run loadtest -w @tandem/loadtest -- --clients 50 --label before
  *
- * Options: --queue-fix off (replay every offline edit, as before the fix)  --clients N  --workers N (threads the clients run in, default 5)  --tasks N (new tasks per client)  --typing N (characters
+ * Options: --trim N (cut N descriptions in half offline, so deletions sync too)  --queue-fix off (replay every offline edit, as before the fix)  --clients N  --workers N (threads the clients run in, default 5)  --tasks N (new tasks per client)  --typing N (characters
  * typed per client, one keystroke per transaction)  --jitter MS (clients wait a
  * random 0..MS before reconnecting; 0 = all at once)  --label NAME  --port N
  * Results go to apps/loadtest/results/<label>.json and are printed as a table.
  * Linux only (reads /proc for the server's CPU and memory).
  */
 import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 import { HocuspocusProvider, WebSocketStatus } from "@hocuspocus/provider";
 import * as Y from "yjs";
-import { addTask, editTask, listColumns, listTasks, moveTask, setDescription, skipQueuedUpdatesWhileOffline } from "@tandem/board";
+import { addTask, editTask, listColumns, listTasks, moveTask, setDescription, skipQueuedUpdatesWhileOffline, snapshot } from "@tandem/board";
 
 // Worker threads don't see the parent's argv, so they get it through workerData.
 const argv: string[] = isMainThread ? process.argv.slice(2) : (workerData as { argv: string[] }).argv;
@@ -41,6 +42,8 @@ const CLIENTS = num("clients", 50);
 const TASKS = num("tasks", 40);
 const TYPING = num("typing", 1500);
 const JITTER = num("jitter", 0);
+// Descriptions per client cut back to half while offline, so the run also has deletions to sync.
+const TRIM = num("trim", 0);
 // "off" reproduces the provider before the fix: every offline edit is queued and replayed.
 const QUEUE_FIX = (args.get("queue-fix") ?? "on") !== "off";
 const PORT = num("port", 1299);
@@ -137,12 +140,33 @@ function offlineWork(doc: Y.Doc, who: string) {
       setDescription(doc, id, text, origin);
     }
   }
+  for (const id of created.slice(0, TRIM)) {
+    const text = String(listTasks(doc).find((t) => t.id === id)?.description ?? "");
+    setDescription(doc, id, text.slice(0, Math.floor(text.length / 2)), origin);
+  }
   const all = listTasks(doc);
   for (let i = 0; i < 20 && all.length; i++) editTask(doc, pick(all).id, { title: `${pick(words)} by ${who}` }, origin);
   for (let i = 0; i < 20 && all.length; i++) moveTask(doc, pick(all).id, pick(columns).id, 0, origin);
 }
 
 const sv = (doc: Y.Doc) => Buffer.from(Y.encodeStateVector(doc)).toString("base64");
+
+/** The board as people see it (every column and task, archived too), hashed. */
+function contentKey(doc: Y.Doc): string {
+  const { columns, tasks } = snapshot(doc);
+  const byId = (a: { id: string }, b: { id: string }) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  const json = JSON.stringify({ columns: [...columns].sort(byId), tasks: [...tasks].sort(byId) });
+  return createHash("sha256").update(json).digest("hex");
+}
+
+/**
+ * Converged = same state vector AND same board content. A state vector alone
+ * says "has every insertion" but not "has every deletion" (deletes aren't in
+ * it), so the content check catches a client that missed a deletion. The
+ * cheap state-vector check runs first.
+ */
+const hasConverged = (doc: Y.Doc, target: { sv: string; content: string }) =>
+  sv(doc) === target.sv && contentKey(doc) === target.content;
 
 function pct(xs: number[], p: number) {
   if (xs.length === 0) return NaN;
@@ -162,7 +186,7 @@ async function workerMain() {
   const { names, url, board } = workerData as { names: string[]; url: string; board: string };
   const clients: Client[] = await Promise.all(names.map((n) => connect(n, url, board)));
   parentPort!.postMessage({ type: "ready" });
-  parentPort!.on("message", async (msg: { cmd: string; base?: Uint8Array; jitter?: number; targetSv?: string }) => {
+  parentPort!.on("message", async (msg: { cmd: string; base?: Uint8Array; jitter?: number; target?: { sv: string; content: string } }) => {
     if (msg.cmd === "offline") {
       for (const c of clients) c.provider.disconnect();
       await sleep(100);
@@ -186,10 +210,13 @@ async function workerMain() {
       }
       const pending = new Set(clients);
       while (pending.size) {
+        // One timestamp per round, taken before any hashing, so the content
+        // check's own cost doesn't count as sync time.
+        const round = now();
         for (const c of pending)
-          if (sv(c.doc) === msg.targetSv) {
+          if (hasConverged(c.doc, msg.target!)) {
             pending.delete(c);
-            parentPort!.postMessage({ type: "converged", ms: now() - start, connectedMs: c.connectedAt - start });
+            parentPort!.postMessage({ type: "converged", ms: round - start, connectedMs: c.connectedAt - start });
           }
         await sleep(20);
       }
@@ -247,7 +274,7 @@ async function main() {
     const target = new Y.Doc();
     Y.applyUpdate(target, Y.encodeStateAsUpdate(watchA.doc));
     for (const o of offline) for (const st of o.states) Y.applyUpdate(target, st);
-    const targetSv = sv(target);
+    const targetState = { sv: sv(target), content: contentKey(target) };
     const taskCount = listTasks(target).length;
 
     // Presence pings, observer A -> observer B, every 50 ms.
@@ -291,14 +318,14 @@ async function main() {
           }
         });
       const poll = setInterval(() => {
-        observersDone = [watchA, watchB].filter((c) => sv(c.doc) === targetSv).length;
+        observersDone = [watchA, watchB].filter((c) => hasConverged(c.doc, targetState)).length;
         if (times.length === CLIENTS && observersDone === 2) {
           clearInterval(poll);
           resolve();
         }
       }, 20);
     });
-    for (const w of workers) w.postMessage({ cmd: "reconnect", jitter: JITTER, targetSv });
+    for (const w of workers) w.postMessage({ cmd: "reconnect", jitter: JITTER, target: targetState });
     await Promise.race([converged, sleep(TIMEOUT_MS)]);
     const convergedMs = now() - start;
     await sleep(1000);

@@ -19,7 +19,9 @@ DATABASE_URL=postgres://... npm run loadtest -w @tandem/loadtest -- --label afte
 npm run loadtest -w @tandem/loadtest -- --queue-fix off --label before   # the old behaviour
 ```
 
-Options: `--clients`, `--tasks`, `--typing`, `--jitter MS` (random wait before reconnecting), `--workers`, `--profile DIR` (CPU profile of the sync server). Results are written to [`apps/loadtest/results/`](../apps/loadtest/results/). CI runs a 10-client version on every push.
+Options: `--clients`, `--tasks`, `--typing`, `--jitter MS` (random wait before reconnecting), `--workers`, `--profile DIR` (CPU profile of the sync server). Results are written to [`apps/loadtest/results/`](../apps/loadtest/results/). CI runs a 10-client version on every push, with `--trim 5` so that deletions have to sync too.
+
+A client counts as converged when its state vector matches the merged target *and* its board content (every column and task, archived ones included) hashes the same. A state vector alone covers insertions but not deletions.
 
 ## Numbers
 
@@ -35,7 +37,7 @@ Medians of 3 runs each, 50 clients, on one 4-core machine ([raw results](../apps
 | Peak sync-server memory | 172 MB | 134 MB |
 | Clients that didn't converge, or were disconnected | 0 | 0 |
 
-The three "before" runs ranged from 6.7 s to 11.1 s to converge; the "after" runs from 1.19 s to 1.32 s.
+The three "before" runs ranged from 6.7 s to 11.1 s to converge; the "after" runs from 1.19 s to 1.32 s. These runs checked convergence by state vector only. Re-run with the stricter check (state vector plus board content), two "after" runs took 1.39 s and 1.42 s; the small difference is the harness hashing board content.
 
 At 100 clients the gap widens: 21.0 s before against 3.7 s after, with presence stalls of 8.7 s against 1.0 s.
 

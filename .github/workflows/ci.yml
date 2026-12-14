@@ -36,8 +36,8 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
-      # Small reconnect storm: fails if any client doesn't end up with every edit.
-      - run: npm run loadtest -w @tandem/loadtest -- --clients 10 --workers 2 --label ci
+      # Small reconnect storm, with deletions: fails if any client doesn't end up with every edit.
+      - run: npm run loadtest -w @tandem/loadtest -- --clients 10 --workers 2 --trim 5 --label ci
       - run: npx playwright install --with-deps chromium
       - run: npm run e2e
       - uses: actions/upload-artifact@v4
