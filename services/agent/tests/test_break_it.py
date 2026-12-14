@@ -318,3 +318,89 @@ def test_people_cannot_act_under_the_systems_names(sync, name) -> None:
     r = c.post(f"/proposals/{p['id']}/decision", json={"decision": "approve", "by": name})
     assert r.status_code == 422
     assert c.get(f"/proposals/{p['id']}").json()["status"] == "pending"
+
+
+# ---- crash recovery for the new pieces (Codex review on PR 6) ----------------
+
+
+def test_correction_survives_a_crash_after_the_board_was_undone(sync) -> None:
+    sender = FakeSender()
+    store, app, c = client(sync, sender=sender, recover_after=0)
+    p = approve(c, ask(c, "split and announce"))
+    app.state.outbox.run_once()
+
+    real_transition = store.transition
+
+    def crash_when_marking_undone(pid, from_status, **fields):
+        if fields.get("status") == "undone":
+            raise RuntimeError("service died")
+        return real_transition(pid, from_status, **fields)
+
+    store.transition = crash_when_marking_undone
+    with pytest.raises(RuntimeError):
+        c.post(f"/proposals/{p['id']}/undo", json={"by": "Ana", "post_correction": True})
+    store.transition = real_transition
+    # The board was undone, the proposal is stuck `undoing`, and the correction
+    # was already queued: the sweep records the undo and the worker sends it.
+    assert store.get(p["id"])["status"] == "undoing"
+    app.state.recover()
+    assert store.get(p["id"])["status"] == "undone"
+    assert app.state.outbox.run_once() == 1
+    assert sender.calls[-1][1]["text"].startswith("Correction:")
+
+
+def test_correction_from_a_failed_undo_is_dropped_and_a_retry_gets_a_new_one(sync) -> None:
+    sender = FakeSender()
+    store, app, c = client(sync, sender=sender)
+    p = approve(c, ask(c, "split and announce"))
+    app.state.outbox.run_once()
+    real_undo = sync.undo
+
+    def unreachable(*a, **kw):
+        raise ConnectionError("sync server down")
+
+    sync.undo = unreachable
+    assert c.post(f"/proposals/{p['id']}/undo", json={"by": "Ana", "post_correction": True}).status_code == 502
+    sync.undo = real_undo
+    assert store.get(p["id"])["status"] == "applied"
+    app.state.outbox.run_once()  # the proposal isn't undone: that correction is cancelled, not sent
+    assert len(sender.calls) == 1
+    r = c.post(f"/proposals/{p['id']}/undo", json={"by": "Ana", "post_correction": True}).json()
+    assert r["proposal"]["status"] == "undone"
+    assert app.state.outbox.run_once() == 1
+    assert sender.calls[-1][2] == f"{p['id']}:110"  # a fresh key, not the cancelled one's
+
+
+def test_runs_cut_off_by_a_restart_are_marked_failed(sync) -> None:
+    store, app, c = client(sync, recover_after=0)
+    # A proposal left `drafting` by a previous process (not running here).
+    orphan = store.create("b1", "split", "Ana", "demo")
+    app.state.recover()
+    got = c.get(f"/proposals/{orphan['id']}").json()
+    assert got["status"] == "failed" and "interrupted" in got["error"]
+    assert "proposal.interrupted" in actions(c)
+    # The board is free again.
+    assert c.post("/boards/b1/proposals", json={"request": "split", "requested_by": "Ana"}).status_code == 202
+
+
+def test_queued_runs_are_not_touched_by_the_sweep_and_late_results_dont_revive_failed_ones(sync) -> None:
+    import threading
+
+    gate = threading.Event()
+
+    class Waits(DemoPlanner):
+        def plan(self, fork, request, guard=None):
+            gate.wait(5)
+            return super().plan(fork, request, guard)
+
+    pool = ThreadPoolExecutor(1)
+    store, app, c = client(sync, Waits(), agent_pool=pool, recover_after=0)
+    r = c.post("/boards/b1/proposals", json={"request": "split", "requested_by": "Ana"})
+    pid = r.json()["id"]
+    app.state.recover()
+    assert store.get(pid)["status"] == "drafting"  # still running in this process: left alone
+    # If the sweep had given up on it, a late result must not bring it back.
+    store.transition(pid, "drafting", status="failed", error="gave up")
+    gate.set()
+    pool.shutdown(wait=True)
+    assert store.get(pid)["status"] == "failed"

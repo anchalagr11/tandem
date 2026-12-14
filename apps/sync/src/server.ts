@@ -1,8 +1,8 @@
 import { Server, type Extension } from "@hocuspocus/server";
 import { Database } from "@hocuspocus/extension-database";
 import { seedBoard } from "@tandem/board";
-import { handleInternal, isPrivateDocument } from "./internal.ts";
-import { createPool, fetchBoard, migrate, storeBoard } from "./db.ts";
+import { handleInternal, isPrivateDocument, type PersistTogether } from "./internal.ts";
+import { createPool, fetchBoard, migrate, storeBoard, storeBoardsTogether } from "./db.ts";
 
 export interface SyncOptions {
   port: number;
@@ -16,6 +16,8 @@ export interface SyncOptions {
 
 export async function createSyncServer(opts: SyncOptions): Promise<Server> {
   const extensions: Extension[] = [];
+  // Without a database there is nothing to make durable.
+  let persistTogether: PersistTogether = async () => {};
   if (opts.databaseUrl) {
     const pool = createPool(opts.databaseUrl);
     await migrate(pool);
@@ -25,6 +27,7 @@ export async function createSyncServer(opts: SyncOptions): Promise<Server> {
         store: ({ documentName, state }) => storeBoard(pool, documentName, state),
       }),
     );
+    persistTogether = (docs) => storeBoardsTogether(pool, docs);
     if (!opts.quiet) console.log("[sync] persisting boards to Postgres");
   } else if (!opts.quiet) {
     console.warn("[sync] DATABASE_URL not set: boards live in memory only");
@@ -45,7 +48,7 @@ export async function createSyncServer(opts: SyncOptions): Promise<Server> {
     },
     async onRequest({ request, response, instance }) {
       // Throwing null stops Hocuspocus from writing its default reply.
-      if (await handleInternal(request, response, instance)) throw null;
+      if (await handleInternal(request, response, instance, persistTogether)) throw null;
     },
     // Seed new boards on the server, never in the browser. If two offline
     // browsers each seeded a fresh board they would end up with six columns.

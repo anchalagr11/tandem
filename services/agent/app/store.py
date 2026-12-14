@@ -87,7 +87,8 @@ class Store(Protocol):
         """dead -> pending, for a person's retry. None if it wasn't dead."""
         ...
     def outbox_cancel(self, proposal_id: str) -> int:
-        """Cancel a proposal's unsent items (pending or dead). Returns how many."""
+        """Cancel a proposal's unsent messages (pending or dead), not its
+        corrections, which are meant to go out after an undo. Returns how many."""
         ...
     def outbox_reset_stuck(self) -> int:
         """Items left in `sending` by a crash go back to pending. Safe: receivers dedupe on the key."""
@@ -242,7 +243,7 @@ class MemoryStore:
         n = 0
         with self._lock:
             for r in self._outbox.values():
-                if r["proposal_id"] == proposal_id and r["status"] in ("pending", "dead"):
+                if r["proposal_id"] == proposal_id and r["status"] in ("pending", "dead") and r["kind"] != "correction":
                     r.update(status="cancelled", updated_at=_now())
                     n += 1
         return n
@@ -468,7 +469,7 @@ class PostgresStore:
         with self.pool.connection() as conn:
             cur = conn.execute(
                 "UPDATE outbox SET status = 'cancelled', updated_at = now() "
-                "WHERE proposal_id = %s AND status IN ('pending', 'dead')",
+                "WHERE proposal_id = %s AND status IN ('pending', 'dead') AND kind <> 'correction'",
                 (proposal_id,),
             )
             return cur.rowcount

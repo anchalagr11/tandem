@@ -99,11 +99,15 @@ function send(res: ServerResponse, status: number, body: unknown) {
   res.end(JSON.stringify(body));
 }
 
+/** Saves documents to the database in one transaction. */
+export type PersistTogether = (docs: { name: string; state: Uint8Array }[]) => Promise<void>;
+
 /** Returns true if it handled the request. */
 export async function handleInternal(
   req: IncomingMessage,
   res: ServerResponse,
   instance: Hocuspocus,
+  persistTogether: PersistTogether = async () => {},
 ): Promise<boolean> {
   const url = req.url ?? "";
   if (!url.startsWith("/internal/")) return false;
@@ -151,9 +155,27 @@ export async function handleInternal(
       }
       return send(res, 200, { fingerprints }), true;
     }
-    if (url === "/internal/apply") return applyRoute(doc, receipts, body, res), true;
-    if (url === "/internal/undo") return undoRoute(doc, receipts, body, res), true;
+    // Hocuspocus saves each document on its own, a little later. A board
+    // change and its receipt must be durable together: if only the receipt
+    // survived a crash, a retry would say "already applied" for a change that
+    // is gone; if only the change survived, a retry would apply it twice. So
+    // both documents are saved in one database transaction before the agent
+    // service hears "done".
+    const commit = () =>
+      persistTogether([
+        { name: body.board!, state: Y.encodeStateAsUpdate(doc) },
+        { name: privateDocumentName(body.board!), state: Y.encodeStateAsUpdate(privateConn.document!) },
+      ]);
+    if (url === "/internal/apply") return await applyRoute(doc, receipts, body, res, commit), true;
+    if (url === "/internal/undo") return await undoRoute(doc, receipts, body, res, commit), true;
     return send(res, 404, { error: "not found" }), true;
+  } catch (err) {
+    // E.g. the database is down while saving. The change may be in memory
+    // but isn't confirmed durable: the agent service treats a 500 as "not
+    // confirmed" and asks again, which saves again before answering.
+    console.error("[sync] internal request failed:", err);
+    if (!res.headersSent) send(res, 500, { error: "could not save the change; try again" });
+    return true;
   } finally {
     await conn.disconnect({ unloadImmediately: false });
     await privateConn.disconnect({ unloadImmediately: false });
@@ -173,11 +195,12 @@ const readReceipt = (receipts: Receipts, id: string): StoredReceipt | null => {
   return raw ? (JSON.parse(raw) as StoredReceipt) : null;
 };
 
-function applyRoute(
+async function applyRoute(
   doc: Y.Doc,
   receipts: Receipts,
   body: { board?: string; proposalId?: string; ops?: BoardOp[]; requestedBy?: string; expectedFingerprints?: Record<string, string> },
   res: ServerResponse,
+  commit: () => Promise<void>,
 ) {
   if (!body.proposalId || !Array.isArray(body.ops)) {
     return send(res, 400, { error: "proposalId and ops are required" });
@@ -185,7 +208,12 @@ function applyRoute(
   const proposalId = body.proposalId;
   // Idempotent: a proposal is applied at most once, whatever retries happen.
   const done = readReceipt(receipts, proposalId);
-  if (done) return send(res, 200, { created: done.created, receipt: done.receipt, alreadyApplied: true });
+  if (done) {
+    // The earlier attempt may have failed while saving; save again so "already
+    // applied" is only ever reported for a change that is durable.
+    await commit();
+    return send(res, 200, { created: done.created, receipt: done.receipt, alreadyApplied: true });
+  }
 
   // Disallowed actions are a policy refusal (422), whatever the board looks like.
   // Outside actions are sent by the agent service's outbox, never applied here.
@@ -236,19 +264,24 @@ function applyRoute(
   );
   const stored: StoredReceipt = { ...result, appliedAt: new Date().toISOString() };
   receipts.set(proposalId, JSON.stringify(stored));
+  await commit();
   return send(res, 200, { ...result, alreadyApplied: false });
 }
 
-function undoRoute(
+async function undoRoute(
   doc: Y.Doc,
   receipts: Receipts,
   body: { proposalId?: string; decisions?: UndoDecisions; dryRun?: boolean; requestedBy?: string },
   res: ServerResponse,
+  commit: () => Promise<void>,
 ) {
   if (!body.proposalId) return send(res, 400, { error: "proposalId is required" });
   const stored = readReceipt(receipts, body.proposalId);
   if (!stored) return send(res, 404, { error: "this proposal was never applied to the board" });
-  if (stored.undoneAt) return send(res, 409, { error: "already undone", undoneAt: stored.undoneAt });
+  if (stored.undoneAt) {
+    await commit(); // as for apply: only report "already undone" once it is durable
+    return send(res, 409, { error: "already undone", undoneAt: stored.undoneAt });
+  }
   if (body.dryRun) return send(res, 200, planUndo(doc, stored.receipt));
   const actor = `undo:${body.proposalId}`;
   const origin = { source: "local", context: { actor, proposalId: body.proposalId, by: body.requestedBy } };
@@ -257,5 +290,6 @@ function undoRoute(
     result = applyUndo(doc, stored.receipt, body.decisions ?? {}, origin);
   }, origin);
   receipts.set(body.proposalId, JSON.stringify({ ...stored, undoneAt: new Date().toISOString() }));
+  await commit();
   return send(res, 200, result);
 }

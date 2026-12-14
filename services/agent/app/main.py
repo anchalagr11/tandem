@@ -135,7 +135,10 @@ def create_app(
         yield
         worker.stop()
         if agent_pool is not None:
-            agent_pool.shutdown(wait=False, cancel_futures=True)
+            # Don't cancel queued runs: a cancelled run would leave its proposal
+            # in `drafting`. Anything a crash or restart still cuts off is
+            # found by the recovery sweep (recover_drafts).
+            agent_pool.shutdown(wait=False)
 
     app = FastAPI(title="Tandem agent service", lifespan=lifespan)
     app.state.outbox = worker
@@ -146,7 +149,22 @@ def create_app(
         allow_headers=["content-type"],
     )
 
+    # Proposals this process is drafting right now (queued or running). A
+    # `drafting` proposal not in here was cut off by a restart or crash.
+    in_flight: set[str] = set()
+
     def draft(proposal_id: str, board: str, request: str, requested_by: str) -> None:
+        try:
+            _draft(proposal_id, board, request, requested_by)
+        finally:
+            in_flight.discard(proposal_id)
+
+    def finish_draft(proposal_id: str, **fields: Any) -> bool:
+        """Only a proposal still `drafting` is updated: if the sweep already
+        gave up on it, a late result doesn't bring it back."""
+        return store.transition(proposal_id, "drafting", **fields) is not None
+
+    def _draft(proposal_id: str, board: str, request: str, requested_by: str) -> None:
         def guard() -> None:
             if not store.agent_enabled(board):
                 raise PlannerStopped("The agent was switched off for this board.")
@@ -159,7 +177,7 @@ def create_app(
                 status = "blocked"
             else:
                 status = "pending" if fork.ops else "no_changes"
-            store.update(
+            if not finish_draft(
                 proposal_id,
                 status=status,
                 summary=result.summary,
@@ -169,21 +187,22 @@ def create_app(
                 violations=violations,
                 usage=result.usage,
                 finished_at=_now(),
-            )
+            ):
+                return
             if violations:
                 store.audit(board, "rules", "proposal.blocked", proposal_id, stage="agent-service", violations=violations)
             else:
                 store.audit(board, "agent", f"proposal.{status}", proposal_id,
                             changes=len(fork.ops), summary=result.summary, usage=result.usage)
         except PlannerStopped as exc:
-            store.update(proposal_id, status="failed", error=str(exc), finished_at=_now())
+            finish_draft(proposal_id, status="failed", error=str(exc), finished_at=_now())
             store.audit(board, "system", "proposal.stopped", proposal_id, reason=str(exc))
         except PlannerError as exc:
-            store.update(proposal_id, status="failed", error=str(exc), finished_at=_now())
+            finish_draft(proposal_id, status="failed", error=str(exc), finished_at=_now())
             store.audit(board, "agent", "proposal.failed", proposal_id, error=str(exc))
         except Exception as exc:  # keep the proposal visible instead of stuck in drafting
             log.exception("drafting proposal %s failed", proposal_id)
-            store.update(proposal_id, status="failed", error=f"Agent error: {exc}", finished_at=_now())
+            finish_draft(proposal_id, status="failed", error=f"Agent error: {exc}", finished_at=_now())
             store.audit(board, "system", "proposal.failed", proposal_id, error=str(exc))
 
     @app.get("/health")
@@ -218,6 +237,7 @@ def create_app(
             raise HTTPException(429, "The agent is already working on this board.") from None
         store.audit(board, body.requested_by, "proposal.requested", proposal["id"], request=body.request)
         args = (proposal["id"], board, body.request, body.requested_by)
+        in_flight.add(proposal["id"])
         if agent_pool is not None:
             agent_pool.submit(draft, *args)
         else:
@@ -424,6 +444,17 @@ def create_app(
             started = proposal.get("undone_at")
             if started is None or started <= cutoff:
                 recover_undo(proposal)
+        recover_drafts(cutoff)
+
+    def recover_drafts(cutoff: datetime) -> None:
+        """A run cut off by a restart leaves its proposal `drafting`, which
+        also keeps the board busy. Mark it failed so people can ask again."""
+        for proposal in store.by_status("drafting"):
+            if proposal["id"] in in_flight or proposal["created_at"] > cutoff:
+                continue
+            if store.transition(proposal["id"], "drafting", status="failed", finished_at=_now(),
+                                error="The agent was interrupted (the service restarted). Nothing was changed; ask again."):
+                store.audit(proposal["board"], "system", "proposal.interrupted", proposal["id"])
 
     def recover_undo(proposal: dict[str, Any]) -> None:
         """An undo stopped midway. The board server knows whether it happened:
@@ -487,6 +518,29 @@ def create_app(
         # can be found and finished by the recovery sweep.
         if not store.transition(proposal_id, "applied", status="undoing", undone_by=body.by, undone_at=_now()):
             raise HTTPException(409, "Someone else is undoing this proposal.")
+        corrections = []
+        if body.post_correction:
+            # The clean-up step for an outside action that can't be taken back:
+            # tell the same place it no longer holds. Queued now, while the
+            # proposal is `undoing`, so the intent survives a crash at any later
+            # point: the worker holds corrections until the proposal is
+            # `undone`, and cancels them if the undo doesn't happen. Same outbox,
+            # retries and holding queue as the original; idx 100+ keeps the
+            # idempotency keys apart from the originals'.
+            items = store.outbox_for_proposals([proposal_id])[proposal_id]
+            sent = [i for i in items if i["status"] == "sent" and i["kind"] == "post_message"]
+            # A failed earlier undo may have left (cancelled) corrections behind;
+            # number past them so this attempt's keys are new.
+            base = 100 + 10 * len({i["idx"] // 10 for i in items if i["kind"] == "correction"})
+            corrections = [
+                {"idx": base + n, "kind": "correction", "target": item["target"],
+                 "payload": {"text": f"Correction: the change announced earlier (\"{_clip(item['payload'].get('text'))}\") "
+                                     f"was undone by {body.by}. Please disregard it.",
+                             "board": board, "proposalId": proposal_id, "corrects": item["idempotency_key"]}}
+                for n, item in enumerate(sent)
+            ]
+            if corrections:
+                store.outbox_enqueue(board, proposal_id, corrections)
         try:
             result = sync.undo(board, proposal_id, decisions=body.decisions)
         except UndoRefused as exc:
@@ -503,23 +557,8 @@ def create_app(
             raise HTTPException(502, f"Could not reach the board server: {exc}") from None
         store.transition(proposal_id, "undoing", status="undone", undone_at=_now())
         cancelled = store.outbox_cancel(proposal_id)
-        corrections = []
-        if body.post_correction:
-            # The clean-up step for an outside action that can't be taken back:
-            # tell the same place it no longer holds. Same outbox, retries and
-            # holding queue as the original; idx 100+ keeps the keys apart.
-            sent = [i for i in store.outbox_for_proposals([proposal_id])[proposal_id]
-                    if i["status"] == "sent" and i["kind"] == "post_message"]
-            corrections = [
-                {"idx": 100 + n, "kind": "correction", "target": item["target"],
-                 "payload": {"text": f"Correction: the change announced earlier (\"{_clip(item['payload'].get('text'))}\") "
-                                     f"was undone by {body.by}. Please disregard it.",
-                             "board": board, "proposalId": proposal_id, "corrects": item["idempotency_key"]}}
-                for n, item in enumerate(sent)
-            ]
-            if corrections:
-                store.outbox_enqueue(board, proposal_id, corrections)
-                worker.wake()
+        if corrections:
+            worker.wake()
         store.audit(board, body.by, "proposal.undone", proposal_id,
                     reverted=len(result["reverted"]), kept=len(result["kept"]),
                     kept_fields=[f"{c['title']}: {c['field']}" for c in result["kept"]],

@@ -117,7 +117,7 @@ The agent has two planners. `AGENT_PLANNER=claude` uses Claude (`claude-opus-5-5
 | Only part of a stale proposal still makes sense | Partial approval: the chosen changes are replayed and re-checked | `select_changes` in [`main.py`](services/agent/app/main.py) | `test_partial_approval_*` ([test_break_it.py](services/agent/tests/test_break_it.py)); e2e `the demo: …` |
 | Two people approve/reject at once | Compare-and-set decision in the database | [`store.py`](services/agent/app/store.py) | `test_concurrent_decisions_only_one_wins` ([test_store.py](services/agent/tests/test_store.py)) |
 | Apply fails halfway | Ops applied in one Yjs transaction, all or nothing | [`proposal.ts`](packages/board/src/proposal.ts) | `rejects the whole proposal if a task it touches is gone` ([proposal.test.ts](packages/board/src/proposal.test.ts)) |
-| The agent service crashes or loses the reply after apply | Idempotent apply per proposal (stored receipt); recovery sweep for `applying` and `undoing` | `recover` in [`main.py`](services/agent/app/main.py) | `test_lost_reply_after_apply_is_finished_by_the_sweep`, `test_interrupted_undo_*` ([test_week67.py](services/agent/tests/test_week67.py)) |
+| The agent service crashes or loses the reply after apply | Idempotent apply per proposal (stored receipt, saved in one transaction with the board change); recovery sweep for `applying`, `undoing` and interrupted `drafting` | `recover` in [`main.py`](services/agent/app/main.py) | `test_lost_reply_after_apply_is_finished_by_the_sweep`, `test_interrupted_undo_*` ([test_week67.py](services/agent/tests/test_week67.py)); `test_runs_cut_off_by_a_restart_are_marked_failed`; [durable.test.ts](apps/sync/src/durable.test.ts) |
 | A person wants the agent's work gone, but people edited it since | Receipt-based undo; edited fields are conflicts, kept unless a person chooses | [`receipt.ts`](packages/board/src/receipt.ts) | [receipt.test.ts](packages/board/src/receipt.test.ts); e2e `undo puts the board back but keeps what people changed since` |
 | An outside message fails to send | Outbox with idempotency key, backoff with jitter, holding queue, retry (re-approval if tasks changed) | [`outbox.py`](services/agent/app/outbox.py) | `test_failures_back_off_then_land_in_the_holding_queue`, `test_retry_after_the_board_changed_needs_a_fresh_ok`; e2e `an outside message is sent after approval, held…` |
 | An outside message was sent, then the change was undone | Clean-up step: optional correction through the same outbox | `undo` in [`main.py`](services/agent/app/main.py) | `test_undo_can_post_a_correction_for_a_sent_message`, `test_failed_correction_waits_in_the_holding_queue_and_can_be_retried`; e2e `undoing a proposal whose message was sent…` |
@@ -138,7 +138,7 @@ Details in the [safety write-up](docs/safety.md).
 
 ## Break-it log
 
-We attacked our own system from a browser, from a script, and with a hijacked agent that obeys whatever the task text says. Five attacks worked and are fixed; the [full log](docs/safety.md#break-it-log) has all sixteen.
+We attacked our own system from a browser, from a script, and with a hijacked agent that obeys whatever the task text says. Five attacks worked and are fixed, plus three crash-timing gaps found in code review; the [full log](docs/safety.md#break-it-log) has all nineteen.
 
 | Attack | Worked? | Fix |
 |---|---|---|
@@ -147,6 +147,7 @@ We attacked our own system from a browser, from a script, and with a hijacked ag
 | Send a huge body to the internal API | Yes | 1 MB limit, 413 |
 | Use "agent" as your name so your approval looks like the system's | Yes | Reserved names refused |
 | Time the secret comparison | In theory | Constant-time compare |
+| Crash at the wrong moment: board change saved without its receipt (or the reverse), correction lost after undo, queued runs stuck | Yes (timing) | Board and receipt saved in one transaction; correction queued before undo; sweep fails interrupted runs |
 | Hijacked agent archives everything, posts the board to a URL, floods changes, assigns tasks to outsiders | No | Rules, named targets, op caps |
 
 ## Honest limits
@@ -158,7 +159,7 @@ Cases where an approved, re-checked proposal can still do the wrong thing ([deta
 - **Rules bound damage, not intent.** Allowed-but-wrong changes and in-bounds injected messages pass; a person reading the preview is the last line.
 - **Names are not identities, and the agent service has no authentication.** Anyone with the URL can approve as anyone.
 - **Sent messages can't be unsent**, only corrected.
-- **The board change and its receipt are persisted separately.** A crash between the two writes could let a create-only proposal apply twice on retry.
+- **Durability needs Postgres.** Without `DATABASE_URL` the sync server keeps boards and receipts in memory only.
 
 ## Running it
 
