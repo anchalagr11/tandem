@@ -1,0 +1,79 @@
+:root {
+  --bg: #f4f1ea;
+  --panel: #fffdf8;
+  --ink: #1d1d1b;
+  --muted: #77736a;
+  --line: #e2ddd1;
+  --accent: #29335c;
+  --live: #2a9d6f;
+  --warn: #d98e04;
+  --off: #c8452c;
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: var(--ink);
+  background: var(--bg);
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+button { font: inherit; cursor: pointer; }
+input, textarea { font: inherit; color: inherit; }
+
+.header {
+  display: flex; align-items: center; gap: 16px;
+  padding: 14px 24px; border-bottom: 1px solid var(--line); background: var(--panel);
+}
+.header h1 { font-size: 18px; margin: 0; flex: 1; letter-spacing: -0.01em; }
+.board-id { color: var(--muted); font-weight: 400; }
+.presence { display: flex; }
+.avatar {
+  width: 28px; height: 28px; border-radius: 50%; color: white; font-size: 13px; font-weight: 600;
+  display: grid; place-items: center; margin-left: -6px; border: 2px solid var(--panel);
+}
+.status { font-size: 13px; padding: 3px 10px; border-radius: 999px; background: var(--line); }
+.status-connected { background: #dff1e8; color: var(--live); }
+.status-connecting { background: #fbefd5; color: var(--warn); }
+.status-offline, .status-disconnected { background: #f8e0da; color: var(--off); }
+.disconnect, .reconnect {
+  border: 1px solid var(--ink); background: transparent; border-radius: 6px; padding: 6px 12px;
+}
+.reconnect { background: var(--ink); color: var(--panel); }
+
+.columns { display: flex; gap: 16px; padding: 24px; align-items: flex-start; overflow-x: auto; }
+.column {
+  width: 300px; flex: none; background: #ebe6da; border-radius: 10px; padding: 12px;
+  min-height: 120px;
+}
+.column h2 { font-size: 14px; margin: 2px 4px 10px; display: flex; justify-content: space-between; }
+.count { color: var(--muted); font-weight: 400; }
+.column ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+
+.card {
+  background: var(--panel); border-radius: 8px; padding: 8px 10px; border: 1px solid var(--line);
+  box-shadow: 0 1px 0 rgba(0,0,0,0.04); cursor: grab;
+}
+.card-title { width: 100%; border: none; background: transparent; font-weight: 500; padding: 2px 0; }
+.card-title:focus, .assignee:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 3px; }
+.card-meta { display: flex; gap: 8px; align-items: center; margin-top: 4px; font-size: 12px; }
+.assignee { flex: 1; min-width: 0; width: 0; border: none; background: transparent; color: var(--muted); font-size: 12px; padding: 0; }
+.link { border: none; background: none; color: var(--muted); padding: 0; font-size: 12px; }
+.link:hover { color: var(--ink); text-decoration: underline; }
+.card textarea {
+  width: 100%; margin-top: 6px; min-height: 70px; border: 1px solid var(--line); border-radius: 6px;
+  padding: 6px; font-size: 13px; resize: vertical;
+}
+.add-task input {
+  width: 100%; margin-top: 8px; padding: 8px 10px; border: 1px dashed #c9c2b2; border-radius: 8px;
+  background: transparent;
+}
+.empty { padding: 24px; color: var(--muted); }
+
+.name-prompt {
+  max-width: 320px; margin: 15vh auto; display: grid; gap: 12px; padding: 24px;
+  background: var(--panel); border-radius: 12px; border: 1px solid var(--line);
+}
+.name-prompt h1 { margin: 0; }
+.name-prompt label { display: grid; gap: 6px; font-size: 14px; }
+.name-prompt input { padding: 8px; border: 1px solid var(--line); border-radius: 6px; }
+.name-prompt button { padding: 8px; border: none; border-radius: 6px; background: var(--ink); color: var(--panel); }
+.column-empty { color: var(--muted); font-size: 13px; margin: 4px 4px 8px; }
+.empty code, .empty strong { color: var(--ink); }
+.empty p { margin: 0 0 6px; }
