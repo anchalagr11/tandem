@@ -10,7 +10,10 @@ export type ProposalStatus =
   | "rejected"
   | "failed"
   | "blocked"
-  | "no_changes";
+  | "no_changes"
+  | "cancelled"
+  | "undoing"
+  | "undone";
 
 export interface Violation {
   rule: string;
@@ -43,6 +46,56 @@ export interface PreviewChange {
   after: PreviewTask | null;
 }
 
+export interface StaleChange {
+  taskId: string;
+  title: string;
+  /** title, description, assignee, column, archived or deleted */
+  fields: string[];
+}
+
+/** An outside action (a message to a team channel) and how sending it went. */
+export interface OutsideAction {
+  id: string;
+  proposal_id: string;
+  idx: number;
+  kind: string;
+  target: string;
+  text: string;
+  status: "pending" | "sending" | "sent" | "dead" | "cancelled";
+  attempts: number;
+  errors: { at: string; attempt: number; error: string }[];
+  next_attempt_at: string;
+  sent_at: string | null;
+  proposal_summary?: string | null;
+}
+
+export type BoardOp = { type: string; target?: string; text?: string; [k: string]: unknown };
+
+export interface UndoConflict {
+  taskId: string;
+  field: string;
+  title: string;
+  before: unknown;
+  agent: unknown;
+  current: unknown;
+}
+
+export interface UndoPlan {
+  steps: { taskId: string; field: string }[];
+  conflicts: UndoConflict[];
+  sent_actions: OutsideAction[];
+}
+
+/** Thrown when a retry needs a person to approve sending again. */
+export class NeedsConfirmation extends Error {
+  constructor(
+    message: string,
+    readonly changed: string[],
+  ) {
+    super(message);
+  }
+}
+
 export interface Proposal {
   id: string;
   board: string;
@@ -56,6 +109,11 @@ export interface Proposal {
   violations: Violation[];
   decided_by: string | null;
   created_at: string;
+  ops: BoardOp[];
+  revision: number;
+  stale_changes: StaleChange[];
+  actions: OutsideAction[];
+  undone_by: string | null;
 }
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
@@ -65,6 +123,9 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
+    if (res.status === 409 && body.detail && Array.isArray(body.detail.changed)) {
+      throw new NeedsConfirmation(body.detail.message, body.detail.changed);
+    }
     throw new Error(typeof body.detail === "string" ? body.detail : `Agent service error ${res.status}`);
   }
   return res.json() as Promise<T>;
@@ -87,4 +148,11 @@ export const agentApi = {
     }),
   decide: (id: string, decision: "approve" | "reject", by: string) =>
     call<Proposal>(`/proposals/${id}/decision`, { method: "POST", body: JSON.stringify({ decision, by }) }),
+  undoPlan: (id: string) => call<UndoPlan>(`/proposals/${id}/undo`),
+  undo: (id: string, by: string, decisions: Record<string, "revert" | "keep">) =>
+    call<{ proposal: Proposal }>(`/proposals/${id}/undo`, { method: "POST", body: JSON.stringify({ by, decisions }) }),
+  outbox: (board: string, status?: string) =>
+    call<OutsideAction[]>(`/boards/${encodeURIComponent(board)}/outbox${status ? `?status=${status}` : ""}`),
+  retry: (id: string, by: string, confirm = false) =>
+    call<OutsideAction>(`/outbox/${id}/retry`, { method: "POST", body: JSON.stringify({ by, confirm }) }),
 };

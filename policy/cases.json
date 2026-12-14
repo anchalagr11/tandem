@@ -581,6 +581,83 @@
    "violations": [
     "bulk_archive"
    ]
+  },
+  {
+   "name": "ok: one outside message",
+   "ops": [
+    {
+     "type": "edit_task",
+     "taskId": "t1",
+     "title": "One (part 1)"
+    },
+    {
+     "type": "post_message",
+     "target": "team-chat",
+     "text": "Split task One."
+    }
+   ],
+   "violations": []
+  },
+  {
+   "name": "too many outside messages",
+   "ops": [
+    {
+     "type": "post_message",
+     "target": "team-chat",
+     "text": "a"
+    },
+    {
+     "type": "post_message",
+     "target": "team-chat",
+     "text": "b"
+    },
+    {
+     "type": "post_message",
+     "target": "team-chat",
+     "text": "c"
+    }
+   ],
+   "violations": [
+    "too_many_messages"
+   ]
+  },
+  {
+   "name": "empty outside message",
+   "ops": [
+    {
+     "type": "post_message",
+     "target": "team-chat",
+     "text": "  "
+    }
+   ],
+   "violations": [
+    "invalid_field"
+   ]
+  },
+  {
+   "name": "outside message too long",
+   "ops": [
+    {
+     "type": "post_message",
+     "target": "team-chat",
+     "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    }
+   ],
+   "violations": [
+    "invalid_field"
+   ]
+  },
+  {
+   "name": "outside message without a target",
+   "ops": [
+    {
+     "type": "post_message",
+     "text": "hi"
+    }
+   ],
+   "violations": [
+    "unknown_target"
+   ]
   }
  ]
 }

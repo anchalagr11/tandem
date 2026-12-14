@@ -56,3 +56,12 @@ def test_same_column_reorder_shows_as_a_move_with_positions() -> None:
     assert change["kind"] == "moved"
     assert change["before"]["column"] == change["after"]["column"] == "In progress"
     assert (change["before"]["position"], change["after"]["position"]) == (2, 1)
+
+
+def test_fingerprints_match_the_shared_examples() -> None:
+    import json
+    from pathlib import Path
+
+    shared = json.loads((Path(__file__).resolve().parents[3] / "policy" / "fingerprints.json").read_text())
+    for ex in shared["examples"]:
+        assert fingerprint(ex["task"]) == ex["fingerprint"]
