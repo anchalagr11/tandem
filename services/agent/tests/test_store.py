@@ -56,3 +56,28 @@ def test_one_draft_per_board_even_when_racing(store) -> None:
     # Once that draft finishes, the board is free again.
     store.update(created[0]["id"], status="pending")
     assert store.create(board, "y", "Ben", "demo")["status"] == "drafting"
+
+
+def test_audit_log_and_agent_switch(store) -> None:
+    board = f"board-audit-{os.getpid()}-{id(store)}"
+    assert store.agent_enabled(board) is True
+    store.set_agent_enabled(board, False, "Ana")
+    assert store.agent_enabled(board) is False
+    store.audit(board, "Ana", "agent.disabled")
+    store.audit(board, "rules", "proposal.blocked", None, violations=[{"rule": "bulk_archive"}])
+    entries = store.audit_list(board)
+    assert [e["action"] for e in entries] == ["proposal.blocked", "agent.disabled"]
+    assert entries[0]["details"] == {"violations": [{"rule": "bulk_archive"}]}
+
+
+@pytest.mark.skipif("postgres" not in params, reason="needs TEST_DATABASE_URL")
+def test_audit_log_is_append_only_in_postgres() -> None:
+    import psycopg
+
+    store = PostgresStore(os.environ["TEST_DATABASE_URL"])
+    store.audit("board-ao", "Ana", "test.entry")
+    with store.pool.connection() as conn:
+        for sql in ("UPDATE audit_log SET actor = 'Mallory'", "DELETE FROM audit_log", "TRUNCATE audit_log"):
+            with pytest.raises(psycopg.errors.RaiseException, match="append-only"):
+                conn.execute(sql)
+    assert store.audit_list("board-ao")[0]["actor"] == "Ana"

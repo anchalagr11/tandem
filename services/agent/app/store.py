@@ -16,8 +16,11 @@ from typing import Any, Protocol
 FIELDS = (
     "id", "board", "request", "requested_by", "planner", "status", "summary", "ops", "preview",
     "base_fingerprints", "error", "decided_by", "created_at", "decided_at", "finished_at",
+    "violations", "usage",
 )
-UPDATABLE = {"status", "summary", "ops", "preview", "base_fingerprints", "error", "finished_at"}
+UPDATABLE = {"status", "summary", "ops", "preview", "base_fingerprints", "error", "finished_at", "violations", "usage"}
+JSON_FIELDS = {"ops", "preview", "base_fingerprints", "violations", "usage", "details"}
+AUDIT_FIELDS = ("id", "at", "board", "actor", "action", "proposal_id", "details")
 
 Proposal = dict[str, Any]
 
@@ -41,17 +44,28 @@ class Store(Protocol):
         """Move pending -> to_status. Returns the proposal, or None if it wasn't pending."""
         ...
 
+    def agent_enabled(self, board: str) -> bool: ...
+    def set_agent_enabled(self, board: str, enabled: bool, by: str) -> None: ...
+
+    def audit(self, board: str, actor: str, action: str, proposal_id: str | None = None, **details: Any) -> None:
+        """Append one entry to the audit log. Entries are never changed or removed."""
+        ...
+
+    def audit_list(self, board: str, limit: int = 100) -> list[dict[str, Any]]: ...
+
 
 class MemoryStore:
     def __init__(self) -> None:
         self._rows: dict[str, Proposal] = {}
+        self._disabled: set[str] = set()
+        self._audit: list[dict[str, Any]] = []
         self._lock = threading.Lock()
 
     def create(self, board: str, request: str, requested_by: str, planner: str) -> Proposal:
         row: Proposal = {f: None for f in FIELDS}
         row.update(
             id=str(uuid.uuid4()), board=board, request=request, requested_by=requested_by, planner=planner,
-            status="drafting", ops=[], preview=[], base_fingerprints={}, created_at=_now(),
+            status="drafting", ops=[], preview=[], base_fingerprints={}, violations=[], usage={}, created_at=_now(),
         )
         with self._lock:
             if any(r["board"] == board and r["status"] == "drafting" for r in self._rows.values()):
@@ -82,6 +96,26 @@ class MemoryStore:
             row.update(status=to_status, decided_by=by, decided_at=_now())
             return dict(row)
 
+    def agent_enabled(self, board: str) -> bool:
+        with self._lock:
+            return board not in self._disabled
+
+    def set_agent_enabled(self, board: str, enabled: bool, by: str) -> None:
+        with self._lock:
+            (self._disabled.discard if enabled else self._disabled.add)(board)
+
+    def audit(self, board: str, actor: str, action: str, proposal_id: str | None = None, **details: Any) -> None:
+        with self._lock:
+            self._audit.append(
+                {"id": len(self._audit) + 1, "at": _now(), "board": board, "actor": actor, "action": action,
+                 "proposal_id": proposal_id, "details": details}
+            )
+
+    def audit_list(self, board: str, limit: int = 100) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = [dict(r) for r in self._audit if r["board"] == board]
+        return list(reversed(rows))[:limit]
+
 
 class PostgresStore:
     def __init__(self, url: str) -> None:
@@ -103,7 +137,7 @@ class PostgresStore:
         return row
 
     def _wrap(self, key: str, value: Any) -> Any:
-        return self._Jsonb(value) if key in ("ops", "preview", "base_fingerprints") else value
+        return self._Jsonb(value) if key in JSON_FIELDS else value
 
     def create(self, board: str, request: str, requested_by: str, planner: str) -> Proposal:
         from psycopg.errors import UniqueViolation
@@ -153,3 +187,35 @@ class PostgresStore:
                 (to_status, by, proposal_id),
             ).fetchone()
         return self._row(row)
+
+    def agent_enabled(self, board: str) -> bool:
+        with self.pool.connection() as conn:
+            row = conn.execute("SELECT agent_enabled FROM board_settings WHERE board = %s", (board,)).fetchone()
+        return True if row is None else bool(row[0])
+
+    def set_agent_enabled(self, board: str, enabled: bool, by: str) -> None:
+        with self.pool.connection() as conn:
+            conn.execute(
+                "INSERT INTO board_settings (board, agent_enabled, updated_by) VALUES (%s, %s, %s) "
+                "ON CONFLICT (board) DO UPDATE SET agent_enabled = EXCLUDED.agent_enabled, "
+                "updated_by = EXCLUDED.updated_by, updated_at = now()",
+                (board, enabled, by),
+            )
+
+    def audit(self, board: str, actor: str, action: str, proposal_id: str | None = None, **details: Any) -> None:
+        with self.pool.connection() as conn:
+            conn.execute(
+                "INSERT INTO audit_log (board, actor, action, proposal_id, details) VALUES (%s, %s, %s, %s, %s)",
+                (board, actor, action, proposal_id, self._Jsonb(details)),
+            )
+
+    def audit_list(self, board: str, limit: int = 100) -> list[dict[str, Any]]:
+        with self.pool.connection() as conn:
+            rows = conn.execute(
+                f"SELECT {', '.join(AUDIT_FIELDS)} FROM audit_log WHERE board = %s ORDER BY id DESC LIMIT %s",
+                (board, limit),
+            ).fetchall()
+        out = [dict(zip(AUDIT_FIELDS, r)) for r in rows]
+        for r in out:
+            r["proposal_id"] = str(r["proposal_id"]) if r["proposal_id"] else None
+        return out

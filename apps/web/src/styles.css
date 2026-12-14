@@ -129,3 +129,21 @@ input, textarea { font: inherit; color: inherit; }
 .change-diff th { text-align: left; font-weight: 500; color: var(--muted); padding-right: 8px; }
 .change-diff .was { color: var(--muted); text-decoration: line-through; }
 .change-diff td { padding: 1px 4px 1px 0; vertical-align: top; }
+
+/* Week 5: off switch, violations, activity log */
+.agent-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.agent-head h2 { margin: 0; }
+.agent-switch { border-radius: 999px; padding: 3px 12px; font-size: 12px; border: 1px solid; }
+.agent-switch.on { background: #dff1e8; color: var(--live); border-color: var(--live); }
+.agent-switch.off { background: #f8e0da; color: var(--off); border-color: var(--off); }
+.agent-off { font-size: 13px; color: var(--off); margin: 0 0 8px; }
+.proposal-blocked { border-color: var(--off); }
+.proposal-blocked .proposal-status { color: var(--off); }
+.violations { margin: 6px 0 0; padding-left: 18px; font-size: 12px; color: var(--off); }
+.violations code { background: #f8e0da; border-radius: 3px; padding: 0 4px; }
+.agent-tabs { display: flex; gap: 4px; margin-top: 16px; border-bottom: 1px solid var(--line); }
+.agent-tabs button { border: none; background: none; padding: 6px 8px; font-size: 13px; color: var(--muted); border-bottom: 2px solid transparent; }
+.agent-tabs button.active { color: var(--ink); border-bottom-color: var(--ink); }
+.agent-tabs + .proposals { margin-top: 12px; }
+.activity { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 6px; font-size: 12px; }
+.activity time { color: var(--muted); font-variant-numeric: tabular-nums; }

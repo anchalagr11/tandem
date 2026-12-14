@@ -5,7 +5,8 @@ from typing import Any
 
 import pytest
 
-from app.sync_client import ApplyConflict
+from app.rules import Policy, check_proposal
+from app.sync_client import ApplyConflict, PolicyRejected
 
 
 def make_board() -> dict[str, Any]:
@@ -30,11 +31,12 @@ class FakeSync:
     def __init__(self) -> None:
         self.board = make_board()
         self.applied: list[tuple[str, list[dict[str, Any]]]] = []
+        self.policy = Policy.load()
 
     def snapshot(self, board: str) -> dict[str, Any]:
         return copy.deepcopy(self.board)
 
-    def apply(self, board: str, proposal_id: str, ops: list[dict[str, Any]]) -> dict[str, str]:
+    def apply(self, board: str, proposal_id: str, ops: list[dict[str, Any]], requested_by: str | None = None) -> dict[str, str]:
         live = {t["id"] for t in self.board["tasks"] if not t["archived"]}
         refs = set()
         for i, op in enumerate(ops):
@@ -42,6 +44,9 @@ class FakeSync:
                 refs.add(op["ref"])
             elif op["taskId"] not in live | refs:
                 raise ApplyConflict(f"task {op['taskId']} no longer exists", i)
+        violations = check_proposal(self.board, ops, self.policy, requested_by)
+        if violations:
+            raise PolicyRejected(violations)
         self.applied.append((proposal_id, ops))
         return {r: f"real-{r}" for r in refs}
 

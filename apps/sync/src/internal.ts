@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Hocuspocus } from "@hocuspocus/server";
-import { applyOps, ProposalConflict, snapshot, type BoardOp } from "@tandem/board";
+import { readFileSync } from "node:fs";
+import { applyOps, checkProposal, ProposalConflict, snapshot, validateOps, type AgentPolicy, type BoardOp } from "@tandem/board";
 
 /**
  * Internal HTTP API used by the agent service. Not for browsers: every call
@@ -9,10 +10,18 @@ import { applyOps, ProposalConflict, snapshot, type BoardOp } from "@tandem/boar
  * server to apply the proposal's semantic ops to the live board.
  *
  *   POST /internal/snapshot  { board }                     -> { board: snapshot }
- *   POST /internal/apply     { board, proposalId, ops }    -> { created } | 409 { error, opIndex }
+ *   POST /internal/apply     { board, proposalId, ops, requestedBy }
+ *        -> { created } | 409 { error, opIndex } | 422 { error, violations }
+ *
+ * Apply re-runs the rule checker against the live board, independently of
+ * the agent service, so a bug or a forged request there still can't push a
+ * disallowed change onto the board.
  */
 
 const SECRET = process.env.TANDEM_INTERNAL_SECRET ?? "dev-internal-secret";
+const POLICY_PATH =
+  process.env.AGENT_POLICY_PATH ?? new URL("../../../policy/agent-policy.json", import.meta.url).pathname;
+const POLICY = JSON.parse(readFileSync(POLICY_PATH, "utf8")) as AgentPolicy;
 
 async function readJson(req: IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = [];
@@ -36,7 +45,7 @@ export async function handleInternal(
   if (req.method !== "POST") return send(res, 405, { error: "POST only" }), true;
   if (req.headers["x-tandem-secret"] !== SECRET) return send(res, 401, { error: "bad secret" }), true;
 
-  let body: { board?: string; proposalId?: string; ops?: BoardOp[] };
+  let body: { board?: string; proposalId?: string; ops?: BoardOp[]; requestedBy?: string };
   try {
     body = (await readJson(req)) as typeof body;
   } catch {
@@ -53,6 +62,28 @@ export async function handleInternal(
     if (url === "/internal/apply") {
       if (!body.proposalId || !Array.isArray(body.ops)) {
         return send(res, 400, { error: "proposalId and ops are required" }), true;
+      }
+      // Disallowed actions are a policy refusal (422), whatever the board looks like.
+      const disallowed = body.ops.findIndex((op) => !POLICY.allowedActions.includes(String(op?.type)));
+      if (disallowed >= 0) {
+        const violations = [
+          { rule: "action_not_allowed", message: `"${String(body.ops[disallowed]?.type)}" is not an allowed action.`, opIndex: disallowed },
+        ];
+        return send(res, 422, { error: "proposal breaks the agent policy", violations }), true;
+      }
+      // Then staleness (409: the board moved on), then the full policy (422).
+      try {
+        validateOps(doc, body.ops);
+      } catch (err) {
+        if (err instanceof ProposalConflict) {
+          return send(res, 409, { error: err.message, opIndex: err.opIndex }), true;
+        }
+        throw err;
+      }
+      const violations = checkProposal(snapshot(doc), body.ops, POLICY, body.requestedBy ?? null);
+      if (violations.length > 0) {
+        console.warn(`[sync] blocked proposal ${body.proposalId} on ${body.board}:`, violations);
+        return send(res, 422, { error: "proposal breaks the agent policy", violations }), true;
       }
       const actor = `agent:${body.proposalId}`;
       let created: Record<string, string> = {};

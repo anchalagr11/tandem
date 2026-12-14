@@ -87,3 +87,28 @@ def test_refusal_stops_the_run() -> None:
     p, _ = planner([NS(stop_reason="refusal", content=[])])
     with pytest.raises(PlannerError, match="declined"):
         p.plan(BoardFork(make_board()), "anything")
+
+
+def test_token_budget_is_enforced_in_code() -> None:
+    big = NS(input_tokens=150_000, output_tokens=60_000)
+    p, _ = planner([NS(stop_reason="tool_use", content=[tool_use("u1", "view_board", {})], usage=big)],
+                   max_tokens_per_run=200_000)
+    with pytest.raises(PlannerError, match="budget of 200,000 tokens"):
+        p.plan(BoardFork(make_board()), "anything")
+
+
+def test_guard_can_stop_the_run_between_steps() -> None:
+    from app.planners import PlannerStopped
+
+    calls = {"n": 0}
+
+    def guard():
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise PlannerStopped("switched off")
+
+    looping = [NS(stop_reason="tool_use", content=[tool_use(f"u{i}", "view_board", {})]) for i in range(5)]
+    p, client = planner(looping)
+    with pytest.raises(PlannerStopped):
+        p.plan(BoardFork(make_board()), "loop", guard=guard)
+    assert len(client.requests) == 1
