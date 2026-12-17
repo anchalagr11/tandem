@@ -114,6 +114,8 @@ export interface Proposal {
   stale_changes: StaleChange[];
   actions: OutsideAction[];
   undone_by: string | null;
+  /** Changes a person left out when approving only some of the proposal. */
+  skipped?: { key: string; kind: string; title: string | null }[];
 }
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
@@ -126,7 +128,16 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
     if (res.status === 409 && body.detail && Array.isArray(body.detail.changed)) {
       throw new NeedsConfirmation(body.detail.message, body.detail.changed);
     }
-    throw new Error(typeof body.detail === "string" ? body.detail : `Agent service error ${res.status}`);
+    const detail = body.detail;
+    if (detail && typeof detail === "object" && typeof detail.message === "string") {
+      const rules = Array.isArray(detail.violations) ? detail.violations.map((v: { message: string }) => v.message) : [];
+      throw new Error([detail.message, ...rules].join(" "));
+    }
+    if (Array.isArray(detail) && detail.length > 0) {
+      // FastAPI validation errors, e.g. a reserved name like "agent".
+      throw new Error(detail.map((d: { msg: string }) => d.msg.replace(/^Value error, /, "")).join(" "));
+    }
+    throw new Error(typeof detail === "string" ? detail : `Agent service error ${res.status}`);
   }
   return res.json() as Promise<T>;
 }
@@ -146,11 +157,15 @@ export const agentApi = {
       method: "POST",
       body: JSON.stringify({ enabled, by }),
     }),
-  decide: (id: string, decision: "approve" | "reject", by: string) =>
-    call<Proposal>(`/proposals/${id}/decision`, { method: "POST", body: JSON.stringify({ decision, by }) }),
+  /** `only`: approve just these changes (preview task ids and "message:<n>"). */
+  decide: (id: string, decision: "approve" | "reject", by: string, only?: string[]) =>
+    call<Proposal>(`/proposals/${id}/decision`, { method: "POST", body: JSON.stringify({ decision, by, only }) }),
   undoPlan: (id: string) => call<UndoPlan>(`/proposals/${id}/undo`),
-  undo: (id: string, by: string, decisions: Record<string, "revert" | "keep">) =>
-    call<{ proposal: Proposal }>(`/proposals/${id}/undo`, { method: "POST", body: JSON.stringify({ by, decisions }) }),
+  undo: (id: string, by: string, decisions: Record<string, "revert" | "keep">, postCorrection = false) =>
+    call<{ proposal: Proposal }>(`/proposals/${id}/undo`, {
+      method: "POST",
+      body: JSON.stringify({ by, decisions, post_correction: postCorrection }),
+    }),
   outbox: (board: string, status?: string) =>
     call<OutsideAction[]>(`/boards/${encodeURIComponent(board)}/outbox${status ? `?status=${status}` : ""}`),
   retry: (id: string, by: string, confirm = false) =>

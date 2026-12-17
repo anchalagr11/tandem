@@ -100,10 +100,10 @@ export function AgentPanel({ boardId, userName, online }: { boardId: string; use
     await refresh();
   };
 
-  const decide = async (id: string, decision: "approve" | "reject") => {
+  const decide = async (id: string, decision: "approve" | "reject", only?: string[]) => {
     setError(null);
     try {
-      await agentApi.decide(id, decision, userName);
+      await agentApi.decide(id, decision, userName, only);
     } catch (err) {
       setError((err as Error).message);
     }
@@ -166,7 +166,7 @@ export function AgentPanel({ boardId, userName, online }: { boardId: string; use
               proposal={p}
               online={online}
               onDecide={decide}
-              onUndo={(decisions) => act(() => agentApi.undo(p.id, userName, decisions))}
+              onUndo={(decisions, correction) => act(() => agentApi.undo(p.id, userName, decisions, correction))}
             />
           ))}
         </ul>
@@ -185,14 +185,30 @@ function ProposalCard({
 }: {
   proposal: Proposal;
   online: boolean;
-  onDecide: (id: string, decision: "approve" | "reject") => void;
-  onUndo: (decisions: Record<string, "revert" | "keep">) => Promise<void>;
+  onDecide: (id: string, decision: "approve" | "reject", only?: string[]) => void;
+  onUndo: (decisions: Record<string, "revert" | "keep">, postCorrection: boolean) => Promise<void>;
 }) {
   const [undoing, setUndoing] = useState(false);
   const messages = p.ops.filter((op) => op.type === "post_message");
-  const outside = messages.length > 0;
-  const changes = p.preview.length + messages.length;
-  const sent = p.actions.filter((a) => a.status === "sent").length;
+  const keys = [...p.preview.map((c) => c.taskId), ...messages.map((_, i) => `message:${i}`)];
+  const changes = keys.length;
+  // Everything is picked by default; a person can untick the parts that no
+  // longer make sense. Reset when a stale re-check sends a new revision.
+  const [unpicked, setUnpicked] = useState<Set<string>>(new Set());
+  useEffect(() => setUnpicked(new Set()), [p.revision]);
+  const picked = keys.filter((k) => !unpicked.has(k));
+  const toggle = (k: string) =>
+    setUnpicked((s) => {
+      const next = new Set(s);
+      if (next.has(k)) next.delete(k);
+      else next.add(k);
+      return next;
+    });
+  const pickable = p.status === "pending" && changes > 1;
+  const outside = messages.some((_, i) => picked.includes(`message:${i}`)) || (messages.length > 0 && !pickable);
+  const originals = p.actions.filter((a) => a.kind !== "correction");
+  const corrections = p.actions.filter((a) => a.kind === "correction");
+  const sent = originals.filter((a) => a.status === "sent").length;
   return (
     <li className={`proposal proposal-${p.status}`} data-testid="proposal" data-status={p.status}>
       <div className="proposal-head">
@@ -227,18 +243,23 @@ function ProposalCard({
       {p.preview.length > 0 && (
         <ul className="changes">
           {p.preview.map((c) => (
-            <ChangeRow key={c.taskId} change={c} />
+            <ChangeRow
+              key={c.taskId}
+              change={c}
+              picked={pickable ? !unpicked.has(c.taskId) : undefined}
+              onToggle={() => toggle(c.taskId)}
+            />
           ))}
         </ul>
       )}
-      {outside && (
+      {messages.length > 0 && (
         <div className="outside" data-testid="outside-actions">
           <div className="outside-head">
             Outside {messages.length === 1 ? "action" : "actions"}
-            {p.actions.length > 0 && (
+            {originals.length > 0 && (
               <span className="proposal-who" data-testid="outside-progress">
                 {" "}
-                · {sent} of {p.actions.length} sent
+                · {sent} of {originals.length} sent
               </span>
             )}
           </div>
@@ -247,6 +268,16 @@ function ProposalCard({
               const action = p.actions.find((a) => a.idx === p.ops.indexOf(m));
               return (
                 <li key={i} className="outside-item">
+                  {pickable && (
+                    <input
+                      type="checkbox"
+                      className="change-pick"
+                      checked={!unpicked.has(`message:${i}`)}
+                      onChange={() => toggle(`message:${i}`)}
+                      data-testid="change-select"
+                      aria-label={`Include the message to ${m.target}`}
+                    />
+                  )}
                   <span className="change-kind">message</span> to <strong>{m.target}</strong>
                   {action && <ActionStatus action={action} />}
                   <div className="outside-text">{m.text}</div>
@@ -255,17 +286,31 @@ function ProposalCard({
             })}
           </ul>
           {p.status === "pending" && <p className="proposal-who">Sent only after approval, once the board change is in.</p>}
+          {corrections.map((a) => (
+            <div key={a.id} className="outside-item" data-testid="correction">
+              <span className="change-kind">correction</span> to <strong>{a.target}</strong>
+              <ActionStatus action={a} />
+              <div className="outside-text">{a.text}</div>
+            </div>
+          ))}
         </div>
+      )}
+      {p.skipped && p.skipped.length > 0 && (
+        <p className="proposal-who" data-testid="skipped">
+          Left out when approving: {p.skipped.map((s) => s.title ?? s.key).join(", ")}
+        </p>
       )}
       {p.status === "pending" && (
         <div className="proposal-actions">
           <button
             className="approve"
-            onClick={() => onDecide(p.id, "approve")}
-            disabled={outside && !online}
+            onClick={() => onDecide(p.id, "approve", picked.length < changes ? picked : undefined)}
+            disabled={(outside && !online) || picked.length === 0}
             data-testid="approve"
           >
-            Approve {changes} {changes === 1 ? "change" : "changes"}
+            {picked.length < changes
+              ? `Approve ${picked.length} of ${changes} changes`
+              : `Approve ${changes} ${changes === 1 ? "change" : "changes"}`}
             {p.revision > 1 ? " again" : ""}
           </button>
           <button className="reject" onClick={() => onDecide(p.id, "reject")} data-testid="reject">
@@ -289,8 +334,8 @@ function ProposalCard({
         <UndoDialog
           proposalId={p.id}
           onCancel={() => setUndoing(false)}
-          onConfirm={async (d) => {
-            await onUndo(d);
+          onConfirm={async (d, correction) => {
+            await onUndo(d, correction);
             setUndoing(false);
           }}
         />
@@ -333,9 +378,10 @@ function UndoDialog({
 }: {
   proposalId: string;
   onCancel: () => void;
-  onConfirm: (decisions: Record<string, "revert" | "keep">) => Promise<void>;
+  onConfirm: (decisions: Record<string, "revert" | "keep">, postCorrection: boolean) => Promise<void>;
 }) {
   const [plan, setPlan] = useState<UndoPlan | null>(null);
+  const [correction, setCorrection] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [decisions, setDecisions] = useState<Record<string, "revert" | "keep">>({});
   const [busy, setBusy] = useState(false);
@@ -387,10 +433,21 @@ function UndoDialog({
         </>
       )}
       {plan.sent_actions.length > 0 && (
-        <p className="proposal-who">
-          Messages already sent ({plan.sent_actions.map((a) => a.target).join(", ")}) can't be unsent. Unsent ones are
-          cancelled.
-        </p>
+        <>
+          <p className="proposal-who">
+            Messages already sent ({plan.sent_actions.map((a) => a.target).join(", ")}) can't be unsent. Unsent ones are
+            cancelled.
+          </p>
+          <label className="undo-correction">
+            <input
+              type="checkbox"
+              checked={correction}
+              onChange={(e) => setCorrection(e.target.checked)}
+              data-testid="undo-correction"
+            />{" "}
+            Post a correction to {[...new Set(plan.sent_actions.map((a) => a.target))].join(", ")}
+          </label>
+        </>
       )}
       <div className="proposal-actions">
         <button
@@ -398,7 +455,7 @@ function UndoDialog({
           disabled={busy}
           onClick={async () => {
             setBusy(true);
-            await onConfirm(decisions);
+            await onConfirm(decisions, plan.sent_actions.length > 0 && correction);
             setBusy(false);
           }}
           data-testid="undo-confirm"
@@ -481,11 +538,30 @@ const FIELDS: { key: keyof PreviewTask; label: string }[] = [
 
 const show = (v: string | number | null) => (v === null || v === "" ? "—" : String(v));
 
-function ChangeRow({ change: c }: { change: PreviewChange }) {
+function ChangeRow({
+  change: c,
+  picked,
+  onToggle,
+}: {
+  change: PreviewChange;
+  /** undefined: not pickable (not pending, or only one change). */
+  picked?: boolean;
+  onToggle?: () => void;
+}) {
   const title = (c.after ?? c.before)!.title;
   return (
-    <li className={`change change-${c.kind}`}>
+    <li className={`change change-${c.kind}${picked === false ? " change-unpicked" : ""}`}>
       <div className="change-head">
+        {picked !== undefined && (
+          <input
+            type="checkbox"
+            className="change-pick"
+            checked={picked}
+            onChange={onToggle}
+            data-testid="change-select"
+            aria-label={`Include: ${title}`}
+          />
+        )}
         <span className="change-kind">{c.kind}</span> <strong>{title}</strong>
       </div>
       {c.kind === "created" && c.after && (

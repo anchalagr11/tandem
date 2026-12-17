@@ -179,35 +179,40 @@ class BoardFork:
             raise OpError("Message text must not be empty.")
         self.ops.append({"type": "post_message", "target": target, "text": text})
 
-    def replay(self, ops: list[dict[str, Any]]) -> None:
+    def replay(self, ops: list[dict[str, Any]]) -> dict[str, str]:
         """Re-record another proposal's ops on this fork, e.g. on a newer
         snapshot of the board. Raises OpError (with the op index) on the first
-        op that no longer makes sense. Refs line up because create_task hands
-        them out in order."""
+        op that no longer makes sense.
+
+        Returns how the old refs map to the new ones. They differ when only
+        some of the ops are replayed (partial approval): skipping a created
+        task renumbers the ones after it, and later ops that point at a
+        created task are rewritten to match."""
+        refs: dict[str, str] = {}
         for i, op in enumerate(ops):
             try:
                 kind = op["type"]
+                task_id = refs.get(op.get("taskId", ""), op.get("taskId"))
                 if kind == "create_task":
-                    ref = self.create_task(
+                    refs[op["ref"]] = self.create_task(
                         op["columnId"], op["title"], op.get("description") or "", op.get("assignee"), op.get("index")
                     )
-                    if ref != op["ref"]:
-                        raise OpError(f"ref {op['ref']} out of order")
                 elif kind == "move_task":
-                    self.move_task(op["taskId"], op["columnId"], op.get("index"))
+                    self.move_task(task_id, op["columnId"], op.get("index"))
                 elif kind == "edit_task":
                     changes = {k: op[k] for k in EDITABLE_FIELDS if k in op}
                     if "assignee" in changes and changes["assignee"] is None:
                         changes["assignee"] = ""  # edit_task's spelling of "unassign"
-                    self.edit_task(op["taskId"], **changes)
+                    self.edit_task(task_id, **changes)
                 elif kind == "archive_task":
-                    self.archive_task(op["taskId"])
+                    self.archive_task(task_id)
                 elif kind == "post_message":
                     self.post_message(op["target"], op["text"])
                 else:
                     raise OpError(f"unknown op {kind!r}")
             except (OpError, KeyError, ValueError) as exc:
                 raise OpError(f"Change {i + 1} no longer fits the board: {exc}") from exc
+        return refs
 
     # ---- proposal pieces --------------------------------------------------
 

@@ -16,14 +16,14 @@ from typing import Any, Protocol
 FIELDS = (
     "id", "board", "request", "requested_by", "planner", "status", "summary", "ops", "preview",
     "base_fingerprints", "error", "decided_by", "created_at", "decided_at", "finished_at",
-    "violations", "usage", "revision", "stale_changes", "receipt", "undone_by", "undone_at",
+    "violations", "usage", "revision", "stale_changes", "receipt", "undone_by", "undone_at", "skipped",
 )
 UPDATABLE = {
     "status", "summary", "ops", "preview", "base_fingerprints", "error", "finished_at", "violations", "usage",
-    "revision", "stale_changes", "receipt", "decided_by", "decided_at", "undone_by", "undone_at",
+    "revision", "stale_changes", "receipt", "decided_by", "decided_at", "undone_by", "undone_at", "skipped",
 }
 JSON_FIELDS = {"ops", "preview", "base_fingerprints", "violations", "usage", "details", "stale_changes", "receipt",
-               "payload", "errors"}
+               "skipped", "payload", "errors"}
 OUTBOX_FIELDS = (
     "id", "board", "proposal_id", "idx", "kind", "target", "payload", "idempotency_key", "status", "attempts",
     "next_attempt_at", "errors", "created_at", "updated_at", "sent_at",
@@ -68,6 +68,10 @@ class Store(Protocol):
 
     def by_status(self, status: str) -> list[Proposal]: ...
 
+    def count_recent(self, board: str, seconds: float) -> int:
+        """How many agent requests this board made in the last `seconds`."""
+        ...
+
     # ---- outbox -----------------------------------------------------------
     def outbox_enqueue(self, board: str, proposal_id: str, items: list[dict[str, Any]]) -> None:
         """items: {idx, kind, target, payload}. Re-enqueueing the same idx is a no-op."""
@@ -83,7 +87,8 @@ class Store(Protocol):
         """dead -> pending, for a person's retry. None if it wasn't dead."""
         ...
     def outbox_cancel(self, proposal_id: str) -> int:
-        """Cancel a proposal's unsent items (pending or dead). Returns how many."""
+        """Cancel a proposal's unsent messages (pending or dead), not its
+        corrections, which are meant to go out after an undo. Returns how many."""
         ...
     def outbox_reset_stuck(self) -> int:
         """Items left in `sending` by a crash go back to pending. Safe: receivers dedupe on the key."""
@@ -113,7 +118,7 @@ class MemoryStore:
         row.update(
             id=str(uuid.uuid4()), board=board, request=request, requested_by=requested_by, planner=planner,
             status="drafting", ops=[], preview=[], base_fingerprints={}, violations=[], usage={}, created_at=_now(),
-            revision=1, stale_changes=[],
+            revision=1, stale_changes=[], skipped=[],
         )
         with self._lock:
             if any(r["board"] == board and r["status"] == "drafting" for r in self._rows.values()):
@@ -177,6 +182,11 @@ class MemoryStore:
         with self._lock:
             return [dict(r) for r in self._rows.values() if r["status"] == status]
 
+    def count_recent(self, board: str, seconds: float) -> int:
+        cutoff = _now().timestamp() - seconds
+        with self._lock:
+            return sum(1 for r in self._rows.values() if r["board"] == board and r["created_at"].timestamp() >= cutoff)
+
     def outbox_enqueue(self, board: str, proposal_id: str, items: list[dict[str, Any]]) -> None:
         with self._lock:
             keys = {r["idempotency_key"] for r in self._outbox.values()}
@@ -233,7 +243,7 @@ class MemoryStore:
         n = 0
         with self._lock:
             for r in self._outbox.values():
-                if r["proposal_id"] == proposal_id and r["status"] in ("pending", "dead"):
+                if r["proposal_id"] == proposal_id and r["status"] in ("pending", "dead") and r["kind"] != "correction":
                     r.update(status="cancelled", updated_at=_now())
                     n += 1
         return n
@@ -366,6 +376,14 @@ class PostgresStore:
             rows = conn.execute(f"SELECT {', '.join(FIELDS)} FROM proposals WHERE status = %s", (status,)).fetchall()
         return [self._row(r) for r in rows]  # type: ignore[misc]
 
+    def count_recent(self, board: str, seconds: float) -> int:
+        with self.pool.connection() as conn:
+            row = conn.execute(
+                "SELECT count(*) FROM proposals WHERE board = %s AND created_at >= now() - make_interval(secs => %s)",
+                (board, seconds),
+            ).fetchone()
+        return int(row[0])  # type: ignore[index]
+
     # ---- outbox -----------------------------------------------------------
 
     _OB = ", ".join(OUTBOX_FIELDS)
@@ -451,7 +469,7 @@ class PostgresStore:
         with self.pool.connection() as conn:
             cur = conn.execute(
                 "UPDATE outbox SET status = 'cancelled', updated_at = now() "
-                "WHERE proposal_id = %s AND status IN ('pending', 'dead')",
+                "WHERE proposal_id = %s AND status IN ('pending', 'dead') AND kind <> 'correction'",
                 (proposal_id,),
             )
             return cur.rowcount

@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Hocuspocus } from "@hocuspocus/server";
+import { timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import * as Y from "yjs";
 import {
@@ -39,21 +40,57 @@ import { fingerprint } from "@tandem/board/src/fingerprint.ts";
  * the agent service, so a bug or a forged request there still can't push a
  * disallowed change onto the board.
  *
- * Every applied proposal's receipt is kept in the board document itself
- * (map "agentReceipts"), written in the same transaction as the change. So
- * apply is idempotent per proposal: if the agent service crashed after the
- * board changed but before it heard back, asking again returns the stored
- * receipt instead of applying twice. Undo reads the receipt from there too.
+ * Every applied proposal's receipt is kept in a server-only document next to
+ * the board ("<board>::agent"), written in the same synchronous step as the
+ * change. Browsers can't open that document (server.ts refuses it), so they
+ * can't forge or delete receipts. Apply is idempotent per proposal: if the
+ * agent service crashed after the board changed but before it heard back,
+ * asking again returns the stored receipt instead of applying twice. Undo
+ * reads the receipt from there too.
+ *
+ * (Until weeks 9-10 the receipts lived in the board document itself, where
+ * any browser could write to them. Found while trying to break the system:
+ * see docs/safety.md.)
  */
 
-const SECRET = process.env.TANDEM_INTERNAL_SECRET ?? "dev-internal-secret";
+const DEV_SECRET = "dev-internal-secret";
+const SECRET = process.env.TANDEM_INTERNAL_SECRET ?? DEV_SECRET;
+const MAX_BODY_BYTES = 1024 * 1024;
+const PRIVATE_SUFFIX = "::agent";
+
+/** The server-only document that holds a board's agent receipts. */
+export const privateDocumentName = (board: string) => `${board}${PRIVATE_SUFFIX}`;
+export const isPrivateDocument = (name: string) => name.endsWith(PRIVATE_SUFFIX);
+
+/** In production the shared secret must be set explicitly, never the dev default. */
+export function assertSecretConfigured() {
+  const production = process.env.TANDEM_ENV === "production" || process.env.NODE_ENV === "production";
+  if (production && (!process.env.TANDEM_INTERNAL_SECRET || process.env.TANDEM_INTERNAL_SECRET === DEV_SECRET)) {
+    console.error("[sync] TANDEM_INTERNAL_SECRET must be set to a real secret in production.");
+    process.exit(1);
+  }
+}
+
+function secretMatches(given: string | string[] | undefined): boolean {
+  if (typeof given !== "string") return false;
+  const a = Buffer.from(given);
+  const b = Buffer.from(SECRET);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+class TooLarge extends Error {}
 const POLICY_PATH =
   process.env.AGENT_POLICY_PATH ?? new URL("../../../policy/agent-policy.json", import.meta.url).pathname;
 const POLICY = JSON.parse(readFileSync(POLICY_PATH, "utf8")) as AgentPolicy;
 
 async function readJson(req: IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = [];
-  for await (const chunk of req) chunks.push(chunk as Buffer);
+  let size = 0;
+  for await (const chunk of req) {
+    size += (chunk as Buffer).length;
+    if (size > MAX_BODY_BYTES) throw new TooLarge();
+    chunks.push(chunk as Buffer);
+  }
   return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
 }
 
@@ -62,16 +99,20 @@ function send(res: ServerResponse, status: number, body: unknown) {
   res.end(JSON.stringify(body));
 }
 
+/** Saves documents to the database in one transaction. */
+export type PersistTogether = (docs: { name: string; state: Uint8Array }[]) => Promise<void>;
+
 /** Returns true if it handled the request. */
 export async function handleInternal(
   req: IncomingMessage,
   res: ServerResponse,
   instance: Hocuspocus,
+  persistTogether: PersistTogether = async () => {},
 ): Promise<boolean> {
   const url = req.url ?? "";
   if (!url.startsWith("/internal/")) return false;
   if (req.method !== "POST") return send(res, 405, { error: "POST only" }), true;
-  if (req.headers["x-tandem-secret"] !== SECRET) return send(res, 401, { error: "bad secret" }), true;
+  if (!secretMatches(req.headers["x-tandem-secret"])) return send(res, 401, { error: "bad secret" }), true;
 
   let body: {
     board?: string;
@@ -85,14 +126,23 @@ export async function handleInternal(
   };
   try {
     body = (await readJson(req)) as typeof body;
-  } catch {
+  } catch (err) {
+    if (err instanceof TooLarge) {
+      // Don't read the rest; close the connection so it can't be reused half-read.
+      res.setHeader("connection", "close");
+      res.on("finish", () => req.destroy());
+      return send(res, 413, { error: "request too large" }), true;
+    }
     return send(res, 400, { error: "invalid JSON" }), true;
   }
-  if (!body.board) return send(res, 400, { error: "board is required" }), true;
+  if (!body.board || typeof body.board !== "string") return send(res, 400, { error: "board is required" }), true;
+  if (isPrivateDocument(body.board)) return send(res, 400, { error: "not a board" }), true;
 
   const conn = await instance.openDirectConnection(body.board, { actor: "system:internal" });
+  const privateConn = await instance.openDirectConnection(privateDocumentName(body.board), { actor: "system:internal" });
   try {
     const doc = conn.document!;
+    const receipts = privateConn.document!.getMap<string>("agentReceipts");
     if (url === "/internal/snapshot") {
       return send(res, 200, { board: snapshot(doc) }), true;
     }
@@ -105,11 +155,30 @@ export async function handleInternal(
       }
       return send(res, 200, { fingerprints }), true;
     }
-    if (url === "/internal/apply") return applyRoute(doc, body, res), true;
-    if (url === "/internal/undo") return undoRoute(doc, body, res), true;
+    // Hocuspocus saves each document on its own, a little later. A board
+    // change and its receipt must be durable together: if only the receipt
+    // survived a crash, a retry would say "already applied" for a change that
+    // is gone; if only the change survived, a retry would apply it twice. So
+    // both documents are saved in one database transaction before the agent
+    // service hears "done".
+    const commit = () =>
+      persistTogether([
+        { name: body.board!, state: Y.encodeStateAsUpdate(doc) },
+        { name: privateDocumentName(body.board!), state: Y.encodeStateAsUpdate(privateConn.document!) },
+      ]);
+    if (url === "/internal/apply") return await applyRoute(doc, receipts, body, res, commit), true;
+    if (url === "/internal/undo") return await undoRoute(doc, receipts, body, res, commit), true;
     return send(res, 404, { error: "not found" }), true;
+  } catch (err) {
+    // E.g. the database is down while saving. The change may be in memory
+    // but isn't confirmed durable: the agent service treats a 500 as "not
+    // confirmed" and asks again, which saves again before answering.
+    console.error("[sync] internal request failed:", err);
+    if (!res.headersSent) send(res, 500, { error: "could not save the change; try again" });
+    return true;
   } finally {
     await conn.disconnect({ unloadImmediately: false });
+    await privateConn.disconnect({ unloadImmediately: false });
   }
 }
 
@@ -120,24 +189,31 @@ interface StoredReceipt {
   undoneAt?: string;
 }
 
-const receiptsOf = (doc: Y.Doc) => doc.getMap<string>("agentReceipts");
-const readReceipt = (doc: Y.Doc, id: string): StoredReceipt | null => {
-  const raw = receiptsOf(doc).get(id);
+type Receipts = Y.Map<string>;
+const readReceipt = (receipts: Receipts, id: string): StoredReceipt | null => {
+  const raw = receipts.get(id);
   return raw ? (JSON.parse(raw) as StoredReceipt) : null;
 };
 
-function applyRoute(
+async function applyRoute(
   doc: Y.Doc,
+  receipts: Receipts,
   body: { board?: string; proposalId?: string; ops?: BoardOp[]; requestedBy?: string; expectedFingerprints?: Record<string, string> },
   res: ServerResponse,
+  commit: () => Promise<void>,
 ) {
   if (!body.proposalId || !Array.isArray(body.ops)) {
     return send(res, 400, { error: "proposalId and ops are required" });
   }
   const proposalId = body.proposalId;
   // Idempotent: a proposal is applied at most once, whatever retries happen.
-  const done = readReceipt(doc, proposalId);
-  if (done) return send(res, 200, { created: done.created, receipt: done.receipt, alreadyApplied: true });
+  const done = readReceipt(receipts, proposalId);
+  if (done) {
+    // The earlier attempt may have failed while saving; save again so "already
+    // applied" is only ever reported for a change that is durable.
+    await commit();
+    return send(res, 200, { created: done.created, receipt: done.receipt, alreadyApplied: true });
+  }
 
   // Disallowed actions are a policy refusal (422), whatever the board looks like.
   // Outside actions are sent by the agent service's outbox, never applied here.
@@ -176,35 +252,44 @@ function applyRoute(
   const actor = `agent:${proposalId}`;
   let result: { created: Record<string, string>; receipt: Receipt } = { created: {}, receipt: [] };
   // Hocuspocus tags this transaction as a local change with our context, so
-  // it is broadcast to every browser and persisted like any edit. The
-  // receipt is written in the same transaction: both land or neither does.
+  // it is broadcast to every browser and persisted like any edit. applyOps
+  // throws before touching the board if anything is off, and the receipt is
+  // written right after in the same synchronous step, so no other request can
+  // run in between.
   doc.transact(
     () => {
       result = applyOps(doc, body.ops!, actor);
-      const stored: StoredReceipt = { ...result, appliedAt: new Date().toISOString() };
-      receiptsOf(doc).set(proposalId, JSON.stringify(stored));
     },
     { source: "local", context: { actor, proposalId } },
   );
+  const stored: StoredReceipt = { ...result, appliedAt: new Date().toISOString() };
+  receipts.set(proposalId, JSON.stringify(stored));
+  await commit();
   return send(res, 200, { ...result, alreadyApplied: false });
 }
 
-function undoRoute(
+async function undoRoute(
   doc: Y.Doc,
+  receipts: Receipts,
   body: { proposalId?: string; decisions?: UndoDecisions; dryRun?: boolean; requestedBy?: string },
   res: ServerResponse,
+  commit: () => Promise<void>,
 ) {
   if (!body.proposalId) return send(res, 400, { error: "proposalId is required" });
-  const stored = readReceipt(doc, body.proposalId);
+  const stored = readReceipt(receipts, body.proposalId);
   if (!stored) return send(res, 404, { error: "this proposal was never applied to the board" });
-  if (stored.undoneAt) return send(res, 409, { error: "already undone", undoneAt: stored.undoneAt });
+  if (stored.undoneAt) {
+    await commit(); // as for apply: only report "already undone" once it is durable
+    return send(res, 409, { error: "already undone", undoneAt: stored.undoneAt });
+  }
   if (body.dryRun) return send(res, 200, planUndo(doc, stored.receipt));
   const actor = `undo:${body.proposalId}`;
   const origin = { source: "local", context: { actor, proposalId: body.proposalId, by: body.requestedBy } };
   let result: ReturnType<typeof applyUndo> = { reverted: [], kept: [] };
   doc.transact(() => {
     result = applyUndo(doc, stored.receipt, body.decisions ?? {}, origin);
-    receiptsOf(doc).set(body.proposalId!, JSON.stringify({ ...stored, undoneAt: new Date().toISOString() }));
   }, origin);
+  receipts.set(body.proposalId, JSON.stringify({ ...stored, undoneAt: new Date().toISOString() }));
+  await commit();
   return send(res, 200, result);
 }

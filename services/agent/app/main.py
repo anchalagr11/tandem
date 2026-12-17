@@ -27,13 +27,14 @@ from __future__ import annotations
 
 import logging
 import os
+from concurrent.futures import Executor, ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 
 from .fork import BoardFork, OpError, fingerprint
 from .outbox import HttpSender, OutboxWorker, Sender, parse_targets
@@ -45,31 +46,56 @@ from .sync_client import ApplyConflict, HttpSyncClient, PolicyRejected, StaleBoa
 log = logging.getLogger("tandem.agent")
 
 
+# Names the service itself writes into the audit log. A person can't use
+# them, so an entry by "agent" or "sync-server" was really written by that
+# part of the system and not typed into a browser (see docs/safety.md).
+RESERVED_ACTORS = {"agent", "system", "rules", "sync-server", "outbox", "tandem"}
+
+
+def _person(name: str) -> str:
+    name = name.strip()
+    if not name:
+        raise ValueError("A name is required.")
+    lowered = name.lower()
+    if lowered in RESERVED_ACTORS or lowered.startswith(("agent:", "system:", "user:")):
+        raise ValueError(f"{name!r} is reserved for Tandem itself.")
+    return name
+
+
+Person = Annotated[str, Field(min_length=1, max_length=100), AfterValidator(_person)]
+
+
 class ProposalRequest(BaseModel):
     request: str = Field(min_length=1, max_length=2000)
-    requested_by: str = Field(min_length=1, max_length=100)
+    requested_by: Person
 
 
 class Decision(BaseModel):
     decision: Literal["approve", "reject"]
-    by: str = Field(min_length=1, max_length=100)
+    by: Person
+    # Approve only some changes: the preview's task ids (or "new-N" refs) and
+    # "message:<n>" for the n-th outside message. None approves everything.
+    only: list[str] | None = Field(default=None, max_length=200)
 
 
 class UndoRequest(BaseModel):
-    by: str = Field(min_length=1, max_length=100)
+    by: Person
     # "<taskId>:<field>" -> "revert" | "keep", for fields people changed since.
     decisions: dict[str, Literal["revert", "keep"]] = Field(default_factory=dict)
+    # A sent message can't be unsent. This posts a follow-up to the same place
+    # saying the change it announced was undone.
+    post_correction: bool = False
 
 
 class RetryRequest(BaseModel):
-    by: str = Field(min_length=1, max_length=100)
+    by: Person
     # Required when the tasks the action is about changed since approval.
     confirm: bool = False
 
 
 class AgentSwitch(BaseModel):
     enabled: bool
-    by: str = Field(min_length=1, max_length=100)
+    by: Person
 
 
 def _now() -> datetime:
@@ -88,7 +114,16 @@ def create_app(
     run_worker: bool = False,
     recover_after: float = 30.0,
     dev_sink: bool = False,
+    agent_pool: Executor | None = None,
+    max_requests_per_minute: int | None = None,
 ) -> FastAPI:
+    """agent_pool: where agent runs execute. Production passes a small
+    ThreadPoolExecutor so model calls never share FastAPI's request threads
+    and a burst of requests across many boards queues instead of fanning out.
+    None runs them as FastAPI background tasks (tests).
+
+    max_requests_per_minute: per board. Bounds cost when a script or a stuck
+    client asks over and over; each run is already capped in steps and tokens."""
     policy = policy or Policy.load()
     targets = targets or {}
     worker = OutboxWorker(store, targets, sender or HttpSender(), **(outbox_settings or {}))
@@ -99,6 +134,11 @@ def create_app(
             worker.start()
         yield
         worker.stop()
+        if agent_pool is not None:
+            # Don't cancel queued runs: a cancelled run would leave its proposal
+            # in `drafting`. Anything a crash or restart still cuts off is
+            # found by the recovery sweep (recover_drafts).
+            agent_pool.shutdown(wait=False)
 
     app = FastAPI(title="Tandem agent service", lifespan=lifespan)
     app.state.outbox = worker
@@ -109,7 +149,22 @@ def create_app(
         allow_headers=["content-type"],
     )
 
+    # Proposals this process is drafting right now (queued or running). A
+    # `drafting` proposal not in here was cut off by a restart or crash.
+    in_flight: set[str] = set()
+
     def draft(proposal_id: str, board: str, request: str, requested_by: str) -> None:
+        try:
+            _draft(proposal_id, board, request, requested_by)
+        finally:
+            in_flight.discard(proposal_id)
+
+    def finish_draft(proposal_id: str, **fields: Any) -> bool:
+        """Only a proposal still `drafting` is updated: if the sweep already
+        gave up on it, a late result doesn't bring it back."""
+        return store.transition(proposal_id, "drafting", **fields) is not None
+
+    def _draft(proposal_id: str, board: str, request: str, requested_by: str) -> None:
         def guard() -> None:
             if not store.agent_enabled(board):
                 raise PlannerStopped("The agent was switched off for this board.")
@@ -122,7 +177,7 @@ def create_app(
                 status = "blocked"
             else:
                 status = "pending" if fork.ops else "no_changes"
-            store.update(
+            if not finish_draft(
                 proposal_id,
                 status=status,
                 summary=result.summary,
@@ -132,21 +187,22 @@ def create_app(
                 violations=violations,
                 usage=result.usage,
                 finished_at=_now(),
-            )
+            ):
+                return
             if violations:
                 store.audit(board, "rules", "proposal.blocked", proposal_id, stage="agent-service", violations=violations)
             else:
                 store.audit(board, "agent", f"proposal.{status}", proposal_id,
                             changes=len(fork.ops), summary=result.summary, usage=result.usage)
         except PlannerStopped as exc:
-            store.update(proposal_id, status="failed", error=str(exc), finished_at=_now())
+            finish_draft(proposal_id, status="failed", error=str(exc), finished_at=_now())
             store.audit(board, "system", "proposal.stopped", proposal_id, reason=str(exc))
         except PlannerError as exc:
-            store.update(proposal_id, status="failed", error=str(exc), finished_at=_now())
+            finish_draft(proposal_id, status="failed", error=str(exc), finished_at=_now())
             store.audit(board, "agent", "proposal.failed", proposal_id, error=str(exc))
         except Exception as exc:  # keep the proposal visible instead of stuck in drafting
             log.exception("drafting proposal %s failed", proposal_id)
-            store.update(proposal_id, status="failed", error=f"Agent error: {exc}", finished_at=_now())
+            finish_draft(proposal_id, status="failed", error=f"Agent error: {exc}", finished_at=_now())
             store.audit(board, "system", "proposal.failed", proposal_id, error=str(exc))
 
     @app.get("/health")
@@ -167,6 +223,12 @@ def create_app(
     def ask_agent(board: str, body: ProposalRequest, tasks: BackgroundTasks) -> dict[str, Any]:
         if not store.agent_enabled(board):
             raise HTTPException(403, "The agent is switched off for this board.")
+        if max_requests_per_minute and store.count_recent(board, 60) >= max_requests_per_minute:
+            store.audit(board, body.requested_by, "proposal.rate_limited")
+            raise HTTPException(
+                429, f"The agent takes at most {max_requests_per_minute} requests a minute per board. Try again shortly.",
+                headers={"Retry-After": "60"},
+            )
         # One agent run per board at a time, reserved atomically by the store,
         # so a busy board can't pile up work or duplicate model calls.
         try:
@@ -174,7 +236,12 @@ def create_app(
         except BoardBusy:
             raise HTTPException(429, "The agent is already working on this board.") from None
         store.audit(board, body.requested_by, "proposal.requested", proposal["id"], request=body.request)
-        tasks.add_task(draft, proposal["id"], board, body.request, body.requested_by)
+        args = (proposal["id"], board, body.request, body.requested_by)
+        in_flight.add(proposal["id"])
+        if agent_pool is not None:
+            agent_pool.submit(draft, *args)
+        else:
+            tasks.add_task(draft, *args)
         return proposal
 
     @app.get("/boards/{board}/proposals")
@@ -199,6 +266,9 @@ def create_app(
             raise HTTPException(404, "No such proposal.")
         if body.decision == "approve" and not store.agent_enabled(existing["board"]):
             raise HTTPException(403, "The agent is switched off for this board. Turn it back on to approve.")
+        partial = None
+        if body.decision == "approve" and body.only is not None and existing["status"] == "pending":
+            partial = select_changes(existing, body.only)
         proposal = store.decide(proposal_id, "applying" if body.decision == "approve" else "rejected", body.by)
         if proposal is None:
             raise HTTPException(409, f"Already decided: {store.get(proposal_id)['status']}.")  # type: ignore[index]
@@ -206,9 +276,65 @@ def create_app(
         if body.decision == "reject":
             store.audit(board, body.by, "proposal.rejected", proposal_id, revision=proposal["revision"])
             return with_actions(proposal)
-        store.audit(board, body.by, "proposal.approved", proposal_id, revision=proposal["revision"])
+        if partial is not None and partial["skipped"]:
+            # Only the chosen changes go ahead. The proposal is rewritten
+            # before anything is applied, so the receipt, undo and outbox all
+            # see exactly what was approved.
+            proposal = store.transition(proposal_id, "applying", **partial) or proposal
+            store.audit(board, body.by, "proposal.partially_approved", proposal_id, revision=proposal["revision"],
+                        approved=len(body.only or []), skipped=partial["skipped"])
+        else:
+            store.audit(board, body.by, "proposal.approved", proposal_id, revision=proposal["revision"])
         apply_approved(proposal)
         return with_actions(store.get(proposal_id))  # type: ignore[arg-type]
+
+    def change_keys(proposal: dict[str, Any]) -> list[str]:
+        """The key a person uses to pick each op: its task, or message:<n>."""
+        keys, n = [], 0
+        for op in proposal["ops"]:
+            if op["type"] == "post_message":
+                keys.append(f"message:{n}")
+                n += 1
+            else:
+                keys.append(op.get("taskId") or op["ref"])
+        return keys
+
+    def select_changes(proposal: dict[str, Any], only: list[str]) -> dict[str, Any]:
+        """Cut a pending proposal down to the changes a person picked, then
+        re-run it on the live board and re-check the rules. The cut version
+        is a new proposal as far as safety goes: if it breaks a rule on its
+        own (or no longer fits), approval is refused with a 422."""
+        keys = change_keys(proposal)
+        unknown = sorted(set(only) - set(keys))
+        if unknown:
+            raise HTTPException(422, f"Not part of this proposal: {', '.join(unknown)}.")
+        chosen = set(only)
+        if not chosen:
+            raise HTTPException(422, "Pick at least one change, or reject the proposal.")
+        ops = [op for op, k in zip(proposal["ops"], keys) if k in chosen]
+        skipped = []
+        for entry in proposal["preview"]:
+            if entry["taskId"] not in chosen:
+                side = entry.get("after") or entry.get("before") or {}
+                skipped.append({"key": entry["taskId"], "kind": entry["kind"], "title": side.get("title")})
+        for op, k in zip(proposal["ops"], keys):
+            if op["type"] == "post_message" and k not in chosen:
+                skipped.append({"key": k, "kind": "message", "title": f"Message to {op['target']}"})
+        if not skipped:
+            return {"skipped": []}
+        fork = BoardFork(sync.snapshot(proposal["board"]), tuple(targets))
+        try:
+            fork.replay(ops)
+        except OpError as exc:
+            raise HTTPException(422, f"Those changes don't work on their own: {exc}") from None
+        violations = check_proposal(fork.base, fork.ops, policy, proposal["requested_by"])
+        if violations:
+            raise HTTPException(422, {"message": "The changes you picked break a rule on their own.",
+                                      "violations": violations})
+        # Staleness is still judged against the board the agent planned on:
+        # keep the original fingerprints of the tasks that remain.
+        fps = {tid: fp for tid, fp in proposal["base_fingerprints"].items() if tid in chosen}
+        return {"ops": fork.ops, "preview": fork.preview(), "base_fingerprints": fps, "skipped": skipped}
 
     def apply_approved(proposal: dict[str, Any]) -> None:
         """Apply an approved proposal (status `applying`). Safe to call again
@@ -318,6 +444,17 @@ def create_app(
             started = proposal.get("undone_at")
             if started is None or started <= cutoff:
                 recover_undo(proposal)
+        recover_drafts(cutoff)
+
+    def recover_drafts(cutoff: datetime) -> None:
+        """A run cut off by a restart leaves its proposal `drafting`, which
+        also keeps the board busy. Mark it failed so people can ask again."""
+        for proposal in store.by_status("drafting"):
+            if proposal["id"] in in_flight or proposal["created_at"] > cutoff:
+                continue
+            if store.transition(proposal["id"], "drafting", status="failed", finished_at=_now(),
+                                error="The agent was interrupted (the service restarted). Nothing was changed; ask again."):
+                store.audit(proposal["board"], "system", "proposal.interrupted", proposal["id"])
 
     def recover_undo(proposal: dict[str, Any]) -> None:
         """An undo stopped midway. The board server knows whether it happened:
@@ -381,6 +518,29 @@ def create_app(
         # can be found and finished by the recovery sweep.
         if not store.transition(proposal_id, "applied", status="undoing", undone_by=body.by, undone_at=_now()):
             raise HTTPException(409, "Someone else is undoing this proposal.")
+        corrections = []
+        if body.post_correction:
+            # The clean-up step for an outside action that can't be taken back:
+            # tell the same place it no longer holds. Queued now, while the
+            # proposal is `undoing`, so the intent survives a crash at any later
+            # point: the worker holds corrections until the proposal is
+            # `undone`, and cancels them if the undo doesn't happen. Same outbox,
+            # retries and holding queue as the original; idx 100+ keeps the
+            # idempotency keys apart from the originals'.
+            items = store.outbox_for_proposals([proposal_id])[proposal_id]
+            sent = [i for i in items if i["status"] == "sent" and i["kind"] == "post_message"]
+            # A failed earlier undo may have left (cancelled) corrections behind;
+            # number past them so this attempt's keys are new.
+            base = 100 + 10 * len({i["idx"] // 10 for i in items if i["kind"] == "correction"})
+            corrections = [
+                {"idx": base + n, "kind": "correction", "target": item["target"],
+                 "payload": {"text": f"Correction: the change announced earlier (\"{_clip(item['payload'].get('text'))}\") "
+                                     f"was undone by {body.by}. Please disregard it.",
+                             "board": board, "proposalId": proposal_id, "corrects": item["idempotency_key"]}}
+                for n, item in enumerate(sent)
+            ]
+            if corrections:
+                store.outbox_enqueue(board, proposal_id, corrections)
         try:
             result = sync.undo(board, proposal_id, decisions=body.decisions)
         except UndoRefused as exc:
@@ -397,10 +557,12 @@ def create_app(
             raise HTTPException(502, f"Could not reach the board server: {exc}") from None
         store.transition(proposal_id, "undoing", status="undone", undone_at=_now())
         cancelled = store.outbox_cancel(proposal_id)
+        if corrections:
+            worker.wake()
         store.audit(board, body.by, "proposal.undone", proposal_id,
                     reverted=len(result["reverted"]), kept=len(result["kept"]),
                     kept_fields=[f"{c['title']}: {c['field']}" for c in result["kept"]],
-                    cancelled_actions=cancelled)
+                    cancelled_actions=cancelled, corrections=len(corrections))
         return {**result, "proposal": with_actions(store.get(proposal_id))}  # type: ignore[arg-type]
 
     # ---- outbox / holding queue ----------------------------------------------
@@ -422,6 +584,15 @@ def create_app(
         if item["status"] != "dead":
             raise HTTPException(409, f"Only items in the holding queue can be retried (this one is {item['status']}).")
         proposal = store.get(item["proposal_id"])
+        if item["kind"] == "correction":
+            if not proposal or proposal["status"] != "undone":
+                raise HTTPException(409, "The proposal behind this correction is no longer undone.")
+            requeued = store.outbox_requeue(item_id)
+            if not requeued:
+                raise HTTPException(409, "Already retried.")
+            store.audit(item["board"], body.by, "outbox.retried", item["proposal_id"], item=item_id)
+            worker.wake()
+            return _public_item(requeued)
         if not proposal or proposal["status"] != "applied":
             raise HTTPException(409, "The proposal behind this action is no longer applied.")
         if not store.agent_enabled(item["board"]):
@@ -449,6 +620,11 @@ def create_app(
         _mount_dev_sink(app)
 
     return app
+
+
+def _clip(text: str | None, n: int = 80) -> str:
+    text = (text or "").replace("\n", " ")
+    return text if len(text) <= n else text[: n - 1] + "…"
 
 
 def _public_item(item: dict[str, Any]) -> dict[str, Any]:
@@ -504,18 +680,42 @@ def _planner_from_env(policy: Policy) -> Planner:
         )
     if kind == "demo":
         log.warning("AGENT_PLANNER=demo: using the built-in demo planner, not Claude")
-        return DemoPlanner(max_ops=policy.max_ops_per_proposal)
+        return DemoPlanner(max_ops=policy.max_ops_per_proposal, delay=float(os.environ.get("AGENT_DEMO_DELAY", "0")))
     raise RuntimeError(f"Unknown AGENT_PLANNER {kind!r} (use claude or demo)")
+
+
+DEV_SECRET = "dev-internal-secret"
+
+
+def check_production_env(env: dict[str, str] | os._Environ[str] = os.environ) -> None:
+    """Refuse to start a production service with development settings.
+
+    Raises RuntimeError naming every problem, so a misconfigured deploy fails
+    loudly at boot instead of running with a known secret."""
+    if env.get("TANDEM_ENV") != "production":
+        return
+    problems = []
+    if env.get("TANDEM_INTERNAL_SECRET", DEV_SECRET) in ("", DEV_SECRET):
+        problems.append("TANDEM_INTERNAL_SECRET is unset or the development default")
+    if env.get("DEV_WEBHOOK_SINK") == "1":
+        problems.append("DEV_WEBHOOK_SINK=1 exposes a test endpoint")
+    if not env.get("DATABASE_URL"):
+        problems.append("DATABASE_URL is unset (the in-memory store loses proposals and the audit log on restart)")
+    if env.get("AGENT_PLANNER", "demo") == "demo":
+        problems.append("AGENT_PLANNER is the demo planner")
+    if problems:
+        raise RuntimeError("Refusing to start with TANDEM_ENV=production: " + "; ".join(problems) + ".")
 
 
 def app_from_env() -> FastAPI:
     """Entry point: `uvicorn app.main:app_from_env --factory`."""
+    check_production_env()
     policy = Policy.load()
     url = os.environ.get("DATABASE_URL")
     store: Store = PostgresStore(url) if url else MemoryStore()
     sync = HttpSyncClient(
         os.environ.get("SYNC_HTTP_URL", "http://localhost:1234"),
-        os.environ.get("TANDEM_INTERNAL_SECRET", "dev-internal-secret"),
+        os.environ.get("TANDEM_INTERNAL_SECRET", DEV_SECRET),
     )
     origins = [o.strip() for o in os.environ.get("CORS_ORIGINS", "http://localhost:5173").split(",")]
     return create_app(
@@ -528,4 +728,6 @@ def app_from_env() -> FastAPI:
         run_worker=True,
         recover_after=float(os.environ.get("RECOVER_AFTER_SECONDS", "30")),
         dev_sink=os.environ.get("DEV_WEBHOOK_SINK") == "1",
+        agent_pool=ThreadPoolExecutor(int(os.environ.get("AGENT_MAX_CONCURRENT", "4")), thread_name_prefix="agent"),
+        max_requests_per_minute=int(os.environ.get("AGENT_MAX_REQUESTS_PER_MINUTE", "10")),
     )

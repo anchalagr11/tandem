@@ -215,3 +215,78 @@ test("proposals with outside actions can't be approved while offline", async ({ 
   await ana.getByTestId("toggle-connection").click();
   await expect(proposal.getByTestId("approve")).toBeEnabled();
 });
+
+test("the demo: rename offline while the agent waits, approve only what still makes sense, undo", async ({
+  browser,
+}) => {
+  const { ana, ben } = await setup(browser, "partial");
+  const proposal = await askAgent(ana, "Split In progress");
+
+  // Ben goes offline and renames a task the agent is about to split.
+  await ben.getByTestId("toggle-connection").click();
+  await expect(ben.getByTestId("status")).toHaveText(/offline/i);
+  await rename(ben, "In progress", "Launch plan", "Launch plan (Ben owns this)");
+  await ben.getByTestId("toggle-connection").click();
+  await expect(ben.getByTestId("status")).toHaveText("Live");
+  await expect.poll(() => titles(ana, "In progress")).toContain("Launch plan (Ben owns this)");
+
+  // Approving now finds the proposal out of date and shows the updated preview.
+  await proposal.getByTestId("approve").click();
+  await expect(proposal.getByTestId("stale")).toContainText("“Launch plan (Ben owns this)”: title changed");
+  await expect(proposal).toHaveAttribute("data-status", "pending");
+
+  // Untick the two parts about Ben's task; keep the Settings split.
+  const rows = proposal.locator(".change");
+  await expect(rows).toHaveCount(4);
+  await rows.filter({ hasText: "Launch plan" }).getByTestId("change-select").first().uncheck();
+  await rows.filter({ hasText: "Launch plan" }).getByTestId("change-select").last().uncheck();
+  await expect(proposal.getByTestId("approve")).toContainText("Approve 2 of 4 changes again");
+  await proposal.getByTestId("approve").click();
+  await expect(proposal).toHaveAttribute("data-status", "applied");
+  await expect(proposal.getByTestId("skipped")).toContainText("Launch plan");
+  for (const page of [ana, ben]) {
+    await expect
+      .poll(() => titles(page, "In progress"))
+      .toEqual(["Launch plan (Ben owns this)", "Settings redesign (part 1)", "Settings redesign (part 2)"]);
+  }
+
+  // Undo takes back the agent's work; Ben's rename stays.
+  await proposal.getByTestId("undo").click();
+  await proposal.getByTestId("undo-confirm").click();
+  await expect(proposal).toHaveAttribute("data-status", "undone");
+  for (const page of [ana, ben]) {
+    await expect.poll(() => titles(page, "In progress")).toEqual(["Launch plan (Ben owns this)", "Settings redesign"]);
+  }
+  await ana.getByTestId("activity-tab").click();
+  await expect(ana.locator('[data-action="proposal.partially_approved"]')).toHaveCount(1);
+});
+
+test("undoing a proposal whose message was sent can post a correction", async ({ browser, request }) => {
+  const { ana } = await setup(browser, "correction");
+  const sink = "http://localhost:8000/dev/webhook/team-chat";
+  const before = ((await (await request.get(sink)).json()) as unknown[]).length;
+  const proposal = await askAgent(ana, "Split the tasks in In progress and announce it");
+  await proposal.getByTestId("approve").click();
+  await expect(proposal.getByTestId("action-status").first()).toHaveAttribute("data-status", "sent");
+
+  await proposal.getByTestId("undo").click();
+  const dialog = proposal.getByTestId("undo-dialog");
+  await expect(dialog.getByTestId("undo-correction")).toBeChecked();
+  await expect(dialog).toContainText("Post a correction to team-chat");
+  await dialog.getByTestId("undo-confirm").click();
+  await expect(proposal).toHaveAttribute("data-status", "undone");
+  await expect(proposal.getByTestId("correction").getByTestId("action-status")).toHaveAttribute("data-status", "sent");
+  const received = await (await request.get(sink)).json();
+  expect(received).toHaveLength(before + 2);
+  expect(received.at(-1).body.text).toMatch(/^Correction: .*undone by Ana/);
+});
+
+test("leaving out the outside message lets a proposal be approved offline", async ({ browser }) => {
+  const { ana } = await setup(browser, "offline-partial");
+  const proposal = await askAgent(ana, "Split the tasks in In progress and announce it");
+  await ana.getByTestId("toggle-connection").click();
+  await expect(proposal.getByTestId("approve")).toBeDisabled();
+  await proposal.getByTestId("outside-actions").getByTestId("change-select").uncheck();
+  await expect(proposal.getByTestId("approve")).toBeEnabled();
+  await expect(proposal.getByTestId("approve")).toContainText("Approve 4 of 5 changes");
+});

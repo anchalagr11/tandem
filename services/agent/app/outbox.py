@@ -115,7 +115,9 @@ class OutboxWorker:
             self.store.outbox_update(item["id"], status="pending",
                                      next_attempt_at=now + timedelta(seconds=self.base_delay))
             return
-        if status != "applied":
+        # A correction (posted after undo) only makes sense while the proposal
+        # stays undone; every other message only while it stays applied.
+        if status != ("undone" if item["kind"] == "correction" else "applied"):
             self.store.outbox_update(item["id"], status="cancelled")
             self.store.audit(item["board"], "outbox", "outbox.cancelled", item["proposal_id"],
                              item=item["id"], reason=f"proposal is {status}")
